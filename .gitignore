@@ -7,3 +7,8 @@ __pycache__/
 .venv/
 hosts/blender/dist/
 hosts/blender/.stage.*/
+fc_out/
+build/
+dist/
+*.egg-info/
+.pytest_cache/

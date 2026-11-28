@@ -636,3 +636,50 @@ Done, tested, committed locally (not pushed).
   imported from a directory without the repository found `formrelax` in
   its `vendor` folder and relaxed a pillow. Not installed into the user's
   Blender, not published.
+
+### CI (2026-11-28)
+
+`.github/workflows/test.yml`, modelled on FreeCAD-PushPull's and
+FreeCAD-Snapcheck's (actions/checkout@v7, setup-python@v7, cache@v6; v4
+and v5 run on the deprecated Node 20). Not run on GitHub yet (not pushed);
+every command was run locally first:
+
+- `pytest`: Python 3.10 and 3.13, `pip install -e ".[test]"`, the fast set
+  twice (default solver, then `FORMRELAX_TEST_METHOD=dr`); the slow
+  refinement studies only on the weekly schedule or a manual run. Local:
+  83 passed with Python 3.14 (46 s), 3.10.21 (61 s, uv venv), and with
+  `=dr` (56 s) and `=newton` (45 s); slow set 4 passed (20 s).
+- `numpy-only`: `pip install .` without scipy, then relaxes a stiff chain
+  with `dr`, `newton` and `auto` (asserts scipy is absent). Local, Python
+  3.13 venv: dr 31 472 iterations, newton and auto 50 (46 Newton steps),
+  FORMRELAX_NUMPY_ONLY_OK.
+- `freecad`: the official FreeCAD 1.1.4 AppImage (py311), cached, extracted
+  with `--appimage-extract` (no FUSE), `freecadcmd
+  hosts/freecad/tests/fc_test_adapter.py` (grep FORMRELAX_FREECAD_OK; it
+  exits 0 on errors), `native_check.py` against pip numpy and scipy, and
+  the macro under `QT_QPA_PLATFORM=offscreen` (grep FORMRELAX_GUI_OK in its
+  own log). Local run with the same AppImage (downloaded 821 MB in 29 s):
+  all three pass. The AppImage has Python 3.11.14, numpy 1.26.4 and
+  scipy, so there the adapter takes Newton steps (the flatpak has no
+  scipy and stays on DR for those sizes); saddle vs native numpy 2.3.5
+  still 0.0 (the test requires 1e-12).
+- Finding from that run (details in the next paragraph): on the OCC
+  sphere mesh (869 points) the gas bubble converged to
+  different equilibria with DR and Newton (mean radius 0.71969 vs
+  0.70881; analytic 0.70711).
+
+Finding: Newton can stop at an equilibrium DR would not keep. Same mesh
+(dumped from the AppImage), both residuals below 1e-10: DR radius error
+1.8e-2, Newton 2.4e-3. Perturbing each by 1e-3 and relaxing again: from
+DR's state both methods come back to it; from Newton's state Newton
+returns to it but DR leaves for DR's state. The Jacobian at Newton's
+state has two eigenvalues with positive real part (0.0063, 0.0060) whose
+modes are 98 % tangential: the shape is fine (better than DR's), but the
+mesh arrangement is unstable under the tangential mesh control force
+(the valence 40 poles of the OCC sphere). DR's state has none. So the
+claim "same equilibrium" holds only where the equilibrium is unique; with
+the non-variational membrane mesh control, several exist. The solver
+docstring and README say so now. Possible follow-up, not built: a
+stability check after Newton converges (the largest real part of the
+Jacobian's eigenvalues, scipy `eigs` with shift-invert), continuing with
+DR along an unstable mode when there is one.

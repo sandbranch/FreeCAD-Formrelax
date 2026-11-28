@@ -256,9 +256,13 @@ dynamic relaxation iterations, and far fewer for stiff problems (a
 100-link chain at EA = 1e5 x weight: 1.8 s instead of 19 s). Otherwise
 it uses dynamic relaxation. `method="dr"` and `method="newton"` force
 one or the other. Both stop on the same test (largest residual force
-below `tol`), so they find the same equilibrium; only the placement of a
-free floating body (which nothing fixes) can differ by a small rigid
-motion. scipy is optional: `pip install formrelax[fast]` adds it.
+below `tol`), so both return equilibria of the goals, and where the
+equilibrium is unique the same one (a free floating body, which nothing
+fixes, can end up placed differently by a small rigid motion). Where
+several exist, Newton may stop at one that dynamic relaxation would not
+keep: seen once on an uneven closed mesh, where the membrane's
+tangential mesh control has unstable vertex arrangements. Use
+`method="dr"` when only a stable state will do. scipy is optional: `pip install formrelax[fast]` adds it.
 `python3 bench/run.py [-m auto|dr|newton] [case]` times the benchmark
 problems.
 

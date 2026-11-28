@@ -1,0 +1,123 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 3 * * 1"  # weekly: also runs the slow refinement studies
+  workflow_dispatch:
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.13"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: pip install -e ".[test]"
+      - name: Fast tests (default solver, Newton steps with scipy)
+        run: python -m pytest -q
+      - name: Fast tests, dynamic relaxation forced
+        env:
+          FORMRELAX_TEST_METHOD: dr
+        run: python -m pytest -q
+      - name: Slow refinement studies (scheduled or manual runs only)
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: python -m pytest -q -m slow
+
+  numpy-only:
+    # formrelax must run with numpy alone; scipy is optional (sparse Newton).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install .
+      - name: Relax without scipy
+        run: |
+          cd /tmp
+          python - <<'PY'
+          import importlib.util
+          assert importlib.util.find_spec("scipy") is None, "scipy should not be installed here"
+          import numpy as np
+          import formrelax as fr
+          from formrelax import newton
+          assert not newton.have_scipy()
+          n = 50
+          t = np.linspace(0.0, 1.0, n + 1)
+          pts = np.column_stack([2 * t - 1, np.zeros(n + 1), -0.5 * np.sin(np.pi * t)])
+          edges = np.column_stack([np.arange(n), np.arange(1, n + 1)])
+          for method in ("dr", "newton", "auto"):
+              s = fr.ParticleSystem(pts)
+              s.add(fr.LengthGoal(edges, 3.0 / n, 1e4 * 3.0 / (3.0 / n)), fr.AnchorGoal([0, n]),
+                    fr.LoadGoal(np.arange(1, n), (0, 0, -3.0 / n)))
+              r = fr.relax(s, tol=3e-8, max_iter=100_000, method=method)
+              print(method, r.converged, r.iterations, r.newton_steps)
+              assert r.converged
+          print("FORMRELAX_NUMPY_ONLY_OK")
+          PY
+
+  freecad:
+    runs-on: ubuntu-latest
+    env:
+      # Pinned on purpose; bump deliberately. The official AppImage is
+      # extracted rather than mounted, so the runner needs no FUSE.
+      FREECAD_VERSION: "1.1.4"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install numpy scipy
+
+      - name: Cache the FreeCAD AppImage
+        id: cache
+        uses: actions/cache@v6
+        with:
+          path: FreeCAD.AppImage
+          key: freecad-appimage-${{ env.FREECAD_VERSION }}-x86_64-py311
+
+      - name: Download the FreeCAD AppImage
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          curl -sSfL -o FreeCAD.AppImage \
+            "https://github.com/FreeCAD/FreeCAD/releases/download/${FREECAD_VERSION}/FreeCAD_${FREECAD_VERSION}-Linux-x86_64-py311.AppImage"
+
+      - name: Extract the AppImage
+        run: |
+          chmod +x FreeCAD.AppImage
+          ./FreeCAD.AppImage --appimage-extract > /dev/null
+
+      # freecadcmd exits 0 even when the script raises, so each step greps
+      # for the marker the script prints only when every check ran.
+      - name: Adapter headless check
+        run: |
+          mkdir -p fc_out
+          export FORMRELAX_OUT="$PWD/fc_out/out.json"
+          OUT=$(timeout 600 ./squashfs-root/usr/bin/freecadcmd hosts/freecad/tests/fc_test_adapter.py 2>&1 || true)
+          echo "$OUT"
+          cat fc_out/out.json.progress || true
+          grep -q "FORMRELAX_FREECAD_OK" <<< "$OUT" || { echo "::error::FreeCAD adapter check failed"; exit 1; }
+
+      - name: Compare with native numpy
+        run: python hosts/freecad/tests/native_check.py fc_out/out.json "$PWD"
+
+      - name: Macro GUI check (Qt offscreen)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          export FORMRELAX_OUT="$PWD/fc_out/out.json"
+          rm -f fc_out/gui.log
+          timeout 300 ./squashfs-root/usr/bin/freecad hosts/freecad/tests/fc_gui_macro.py > gui_stdout.log 2>&1 || true
+          cat gui_stdout.log
+          # GUI mode sends print() to the Report view, so the script writes
+          # its own log; no log means it crashed before the end.
+          test -f fc_out/gui.log || { echo "::error::GUI check wrote no log"; exit 1; }
+          cat fc_out/gui.log
+          grep -q "FORMRELAX_GUI_OK" fc_out/gui.log || { echo "::error::GUI macro check failed"; exit 1; }

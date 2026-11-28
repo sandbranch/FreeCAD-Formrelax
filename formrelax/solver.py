@@ -197,8 +197,14 @@ def relax(
         solves) or the problem is small (at most ``AUTO_DENSE_LIMIT``
         unknowns, dense numpy solves), otherwise dynamic relaxation. Every
         method stops on the same test (largest residual force below
-        ``tol``), so they reach the same equilibrium; only a free floating
-        body's placement (a rigid motion nothing fixes) can differ.
+        ``tol``), so each result is an equilibrium of the goals; where that
+        equilibrium is unique they agree (a free floating body's placement,
+        a rigid motion nothing fixes, can still differ). Where several
+        exist, Newton can stop at one dynamic relaxation would leave: on an
+        uneven closed mesh with the default membrane mesh control it once
+        ended at a tangentially unstable vertex arrangement (a better
+        sphere than dynamic relaxation's, but not a stable state of the
+        stated goals). Use ``"dr"`` when only a stable state will do.
     tau0 : float
         Newton: first pseudo time step (in units of the explicit step).
     linear_solver : ``"auto"``, ``"scipy"`` or ``"dense"``
