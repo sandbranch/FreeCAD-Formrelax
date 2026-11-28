@@ -1,0 +1,78 @@
+"""Goal base class and the helpers every goal shares.
+
+A goal contributes, for the current positions ``x`` (shape (N, 3)):
+
+* a force on each particle it touches (added into ``force``), and
+* a stiffness estimate per particle (added into ``stiffness``), an upper
+  bound on how strongly that force changes as the particle moves. The
+  solver uses it only to choose fictitious masses that keep the explicit
+  time stepping stable; it never changes the equilibrium shape.
+
+Goals work on whole index arrays at once, so there are no per-element
+Python loops in the solver's hot path.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+_REGISTRY: dict[str, type] = {}
+
+
+def register(cls):
+    """Class decorator: make a goal type known to :func:`goal_from_dict`."""
+    _REGISTRY[cls.__name__] = cls
+    return cls
+
+
+def goal_from_dict(data: dict) -> "Goal":
+    kind = data.get("type")
+    if kind not in _REGISTRY:
+        raise ValueError(f"unknown goal type {kind!r}")
+    return _REGISTRY[kind].from_dict(data)
+
+
+def scatter_add(out: np.ndarray, idx: np.ndarray, values: np.ndarray) -> None:
+    """``out[idx] += values`` with repeated indices summed (vectorised).
+
+    ``np.bincount`` is used instead of ``np.add.at`` because it is several
+    times faster for this pattern.
+    """
+    n = out.shape[0]
+    if out.ndim == 1:
+        out += np.bincount(idx, weights=values, minlength=n)
+    else:
+        for c in range(out.shape[1]):
+            out[:, c] += np.bincount(idx, weights=values[:, c], minlength=n)
+
+
+def _broadcast(value, n: int) -> np.ndarray:
+    arr = np.asarray(value, dtype=float)
+    if arr.ndim == 0:
+        return np.full(n, float(arr))
+    return arr.reshape(n).copy()
+
+
+class Goal:
+    """Base class. Subclasses implement :meth:`accumulate` and serialisation."""
+
+    def bind(self, system) -> None:
+        """Called once by the solver before iterating. Default: nothing."""
+
+    def hard_fixed(self):
+        """Return ``(indices, targets)`` the solver must hold exactly, or None."""
+        return None
+
+    def accumulate(self, x: np.ndarray, force: np.ndarray, stiffness: np.ndarray) -> None:
+        raise NotImplementedError
+
+    def energy(self, x: np.ndarray) -> float:
+        """Potential energy of this goal at ``x`` (used for diagnostics and tests)."""
+        return 0.0
+
+    def to_dict(self) -> dict:
+        raise NotImplementedError
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Goal":
+        raise NotImplementedError

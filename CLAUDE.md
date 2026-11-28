@@ -120,3 +120,37 @@ Single pure-Python (+ NumPy) package, no host dependency:
 "FormRelax" — describes the operation (finding form via relaxation),
 consistent with PaperFold/SnapCheck naming register. Checked clear of
 collisions with existing GitHub/PyPI projects at time of naming.
+
+## Status (2026-11-28)
+
+Build-order steps 1 and 2 done, tested, committed locally (not pushed).
+
+- `formrelax/core.py`: `ParticleSystem` (positions, physical masses,
+  fixed flags, goal list; `to_dict`/`from_dict` JSON round-trip) and a
+  `grid()` helper.
+- `formrelax/solver.py`: `relax()`, dynamic relaxation with kinetic
+  damping (Barnes 1999), fictitious masses from a Gershgorin stiffness
+  bound, stop on max residual force < `tol`. Chosen over PBD because the
+  converged state is a true force equilibrium (see the module docstring).
+- `formrelax/goals/`: `LengthGoal` (linear springs, rest length 0 gives
+  force density springs, optional tension-only), `AnchorGoal` (hard, or
+  soft with a strength), `LoadGoal`, `GravityGoal`. All vectorised with
+  `np.bincount` scatter; no per-spring Python loops.
+- Tests (`python -m pytest -s`, scipy is test-only): catenary within
+  3.2e-4 (1.6e-4 of span) at 50 links, horizontal tension within 1.5e-4
+  of `w c`, error shrinks O(h^2) with refinement; quad grid on a hypar
+  boundary relaxes to `z = c x y` within 4e-12; triangulated and
+  corner-only-anchored grids match a direct force density solve within
+  1e-11.
+- COMPAS checked: COMPAS 2.x core has no DR or form-finding solver
+  (COMPAS 1.x had `compas.numerical.dr_numpy`; the same code now lives
+  in Block Research Group's separate `compas_dr` package).
+  `compas_dr` 0.3.1 (MIT) has viscous-damping DR with RK4 and
+  `compas_fd` 0.5.4 (MIT) has force density solvers; both need `compas`
+  and `scipy`. Used as references only; FormRelax stays numpy-only.
+- Known cost: a near-inextensible chain is stiff. Iterations scale about
+  as N * sqrt(EA / tension): 50 links at EA = 1e4 x weight took 31k
+  iterations (about 2 s); 100 links at 1e5 took 232k (about 20 s).
+  Options if this matters: an inextensibility projection, or an implicit
+  or Newton step for stiff cases.
+- Next: step 3, `PressureGoal`.
