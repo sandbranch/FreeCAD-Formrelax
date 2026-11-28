@@ -12,6 +12,7 @@ license = "LGPL-2.1-or-later"
 dependencies = ["numpy"]
 
 [project.optional-dependencies]
+fast = ["scipy"]
 test = ["pytest", "scipy"]
 
 [tool.setuptools]

@@ -11,16 +11,18 @@ Status: early. The data model, the solver and the `LengthGoal`,
 `PressureGoal`, `VolumeGoal` (gas law or constant volume), `CableGoal`
 (edge cables), `MembraneGoal` (soap film) and `CSTMembraneGoal`
 (elastic membrane) goals exist and are tested against analytical results. A
-FreeCAD adapter and macro live in `hosts/freecad/`. See `CLAUDE.md` for
-the plan.
+FreeCAD adapter and macro live in `hosts/freecad/`, a Blender add-on in
+`hosts/blender/`. See `CLAUDE.md` for the plan.
 
 ## Install
 
 ```sh
 pip install -e .            # needs numpy only
+pip install -e .[fast]      # adds scipy: sparse Newton steps for large problems
 pip install -e .[test]      # adds pytest and scipy for the tests
-python -m pytest -s          # about 40 s
-python -m pytest -s -m slow  # refinement studies, about 16 s more
+python -m pytest -s          # about 45 s
+python -m pytest -s -m slow  # refinement studies, about 20 s more
+FORMRELAX_TEST_METHOD=dr python -m pytest   # the suite with one solver forced (dr or newton)
 ```
 
 ## Example: a hanging chain
@@ -219,6 +221,47 @@ macro (`VOLUME_MODE`, `GAS_PRESSURE` for closed meshes; `CABLE_TENSION`
 or `CABLE_STIFFNESS` for free edges). `hosts/freecad/run_freecad_tests.sh` runs the headless FreeCAD
 check (flatpak `org.freecad.FreeCAD`).
 
+## Blender
+
+`hosts/blender/formrelax_blender/` is a small Blender add-on (Blender
+4.2 or newer; tested with 5.2.5 and its bundled numpy 2.3.4). Object >
+FormRelax: Relax Mesh relaxes the active mesh: vertices in the vertex
+group `anchors` stay put (no group: the whole boundary is held), the
+model, tension, pressure, volume (gas law or constant), edge cable
+tension and solver are in the redo panel (F9), and the result is a new
+object or a `FormRelax` shape key. It uses the same `formrelax.model`
+as the FreeCAD adapter.
+
+- From a checkout, in Blender's Python console: put `hosts/blender` on
+  `sys.path`, then `import formrelax_blender; formrelax_blender.register()`.
+  It finds the `formrelax` package in the repository itself.
+- As an extension: `hosts/blender/build_extension.sh` builds
+  `hosts/blender/dist/formrelax-0.5.0.zip` with `formrelax` vendored
+  inside; install it with Edit > Preferences > Get Extensions > Install
+  from Disk.
+- Scripting: `formrelax_blender.relax_mesh_object(obj, pressure=0.1,
+  output="SHAPE_KEY")` returns the new object or key, the solver result
+  and the build info.
+
+`hosts/blender/run_blender_tests.sh` runs the headless check
+(`blender -b --python hosts/blender/tests/bl_check.py`).
+
+## Solver methods
+
+`relax(system, method="auto")` is the default. With scipy installed, or
+for small problems (up to 1000 unknowns, dense numpy solves), it takes
+implicit Newton steps (pseudo-transient continuation, see
+`formrelax/newton.py`): a few steps instead of hundreds or thousands of
+dynamic relaxation iterations, and far fewer for stiff problems (a
+100-link chain at EA = 1e5 x weight: 1.8 s instead of 19 s). Otherwise
+it uses dynamic relaxation. `method="dr"` and `method="newton"` force
+one or the other. Both stop on the same test (largest residual force
+below `tol`), so they find the same equilibrium; only the placement of a
+free floating body (which nothing fixes) can differ by a small rigid
+motion. scipy is optional: `pip install formrelax[fast]` adds it.
+`python3 bench/run.py [-m auto|dr|newton] [case]` times the benchmark
+problems.
+
 ## Concepts
 
 - `ParticleSystem(positions, masses=None, fixed=None, goals=None)` holds
@@ -247,9 +290,10 @@ check (flatpak `org.freecad.FreeCAD`).
   - `MembraneGoal(faces, tension=1.0, tangential=1.0)` and
     `CSTMembraneGoal(...)`: see "Edge springs or triangles?" above.
   - `LoadGoal(indices, forces)` and `GravityGoal(g)` for external loads.
-- `relax(system, tol=1e-8, max_iter=100000, ...)` runs dynamic relaxation
-  with kinetic damping and returns a `Result` (positions, converged,
-  iterations, residual, resets). It stops when the largest residual force
+- `relax(system, tol=1e-8, max_iter=100000, ...)` runs Newton steps or
+  dynamic relaxation with kinetic damping (see "Solver methods") and
+  returns a `Result` (positions, converged, iterations, residual, resets,
+  newton_steps). It stops when the largest residual force
   on any free particle is below `tol`, so the answer is a force
   equilibrium of the goals, not an artefact of the iteration count. The
   input system's positions are left alone unless `inplace=True`. A system

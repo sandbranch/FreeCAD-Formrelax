@@ -587,3 +587,52 @@ as the tests (1e-8 to 1e-12).
   from the FreeCAD adapter, host independent, shared with the Blender
   adapter; `formrelax_freecad` re-exports them (FreeCAD checks unchanged,
   all passed again). `relax_arrays` takes `method` and `callback`.
+
+### Blender adapter, build step 5 (2026-11-28)
+
+Done, tested, committed locally (not pushed).
+
+- `hosts/blender/formrelax_blender/` (outside the package; `formrelax`
+  never imports bpy): an add-on with an operator, Object > FormRelax:
+  Relax Mesh (`object.formrelax_relax`, redo panel: model, anchor vertex
+  group, tension, rest factor, pressure, volume none/gas/constant, gas
+  pressure, edge cable tension, output new object or shape key, solver,
+  tolerance, max iterations; progress bar through the solver callback).
+  `relax_mesh_object(obj, anchor_group="anchors", output=...,
+  **build_kwargs)` for scripts. Reads the object's own mesh (not the
+  modifier result) in local coordinates, triangles from
+  `loop_triangles`; anchors = vertex group weight > 0.5, else the
+  boundary. Builds through `formrelax.model` (moved out of the FreeCAD
+  adapter for this), so both hosts make the same systems. Finds
+  `formrelax` installed, in a `vendor` folder, or in the repository.
+  A Geometry Nodes node group (the plan's other idea) was not done: a
+  relaxation is an iterative solve with its own stopping test, which an
+  operator expresses directly.
+- Blender 5.2.5 LTS (snap), Python 3.13.13, bundled numpy 2.3.4 works;
+  no scipy, so `method="auto"` uses dense Newton steps up to 1000
+  unknowns and DR above.
+- `hosts/blender/run_blender_tests.sh` (memory capped, `blender -b
+  --factory-startup --python tests/bl_check.py`, greps
+  FORMRELAX_BLENDER_OK since Blender exits 0 on script errors), all
+  through the real operator (`bpy.ops.object.formrelax_relax`):
+  - saddle (11x11 grid, corner group, two corners lifted 0.5): force
+    density, 3 Newton steps; Blender's stored vertices vs formrelax
+    directly on the same arrays 2.6e-8 (float32 storage), centre Hessian
+    det -0.342.
+  - same as a shape key: keys Basis + FormRelax (value 1), key vs direct
+    2.6e-8, base mesh untouched (0.0).
+  - pillow 21x21, boundary held (no group), membrane, p = 0.02: centre
+    0.001471 vs Poisson series 0.001473 (-0.20 %, the h^2 error).
+  - ico sphere (642 vertices) squashed 1.4 x 1 x 0.7, constant volume,
+    free floating: volume -6.5e-10 (float32), radius error 2.85e-3,
+    spread 1.4e-3 (the formrelax test values for 642 vertices).
+  - 17x17 film on four corners, edge cable tension 2: edge vs arc of
+    radius 2, max distance 1.65e-4 (the FreeCAD check gives the same).
+- Extension packaging: `blender_manifest.toml` plus
+  `hosts/blender/build_extension.sh`, which stages the add-on with
+  `formrelax` vendored and runs `blender --command extension build`
+  (output `hosts/blender/dist/formrelax-0.5.0.zip`, 58 kB, gitignored).
+  `blender --command extension validate` passes; the unzipped extension
+  imported from a directory without the repository found `formrelax` in
+  its `vendor` folder and relaxed a pillow. Not installed into the user's
+  Blender, not published.
