@@ -108,3 +108,41 @@ def test_membrane_pillow_does_not_depend_on_the_diagonals():
     # depends on the diagonal pattern.
     assert abs(h["force_density", "one"] - h["force_density", "alt"]) > 0.02 * series
     assert h["force_density", "one"] < 0.6 * series
+
+
+def test_closed_mesh_with_volume_becomes_a_bubble():
+    p, f = fr.mesh.icosphere(2)
+    box = p / np.abs(p).max(axis=1)[:, None]
+    inward = f[:, [0, 2, 1]]  # wound inwards: the adapter flips it
+    x, r, info = frc.relax_arrays(box, inward, anchors="boundary", volume_mode="constant", tol=1e-10)
+    assert r.converged and info["model"] == "membrane" and info["flipped"]
+    g = info["volume_goal"]
+    R = (3 * g.volume_target / (4 * np.pi)) ** (1 / 3)
+    rad = np.linalg.norm(x - x.mean(axis=0), axis=1)
+    assert 7.0 < g.volume_target < 8.0 and np.abs(rad / R - 1).max() < 1.5e-2
+    assert abs(g.pressure * R / 2 - 1) < 1e-2
+    x2, r2, info2 = frc.relax_arrays(p, f, volume_mode="gas", gas_pressure=1.0, volume=4 / 3 * np.pi, tol=1e-10)
+    assert r2.converged and not info2["flipped"]
+    R2 = np.sqrt(3 * 4 / 3 * np.pi / (8 * np.pi))
+    assert abs(np.linalg.norm(x2, axis=1).mean() / R2 - 1) < 1.2e-2
+    with pytest.raises(ValueError):
+        frc.build_system(p, f, volume_mode="gas")  # gas_pressure missing
+
+
+def test_open_mesh_with_corner_anchors_and_edge_cables():
+    n = 9
+    pts, _ = fr.grid(n, n, size=(2, 2), origin=(-1, -1, 0))
+    faces = fr.mesh.grid_faces(n, n)
+    corners = [0, n - 1, n * (n - 1), n * n - 1]
+    _, info = frc.build_system(pts, faces, anchors=corners)
+    assert info["model"] == "force_density"  # no cables: a film could not hold a free edge
+    x, r, info = frc.relax_arrays(pts, faces, anchors=corners, cable_tension=2.0, tol=1e-10)
+    assert r.converged and info["model"] == "membrane"
+    centre = np.array([0.0, -1.0 - np.sqrt(3.0)])  # R = T / sigma = 2 through (+-1, -1)
+    dev = np.abs(np.linalg.norm(x[:n, :2] - centre, axis=1) - 2.0).max()
+    assert dev < 1e-3
+    x2, r2, info2 = frc.relax_arrays(pts, faces, anchors=corners, cable_stiffness=50.0, cable_rest_factor=0.9,
+                                     tol=1e-10)
+    assert r2.converged and info2["cables"].tension_only
+    with pytest.raises(ValueError):
+        frc.build_system(pts, faces, cable_tension=1.0, cable_stiffness=1.0)

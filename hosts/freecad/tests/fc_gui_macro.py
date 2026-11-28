@@ -21,6 +21,42 @@ try:
     p, _ = frc.mesh_to_arrays(new)
     log.write(f"macro created {new.Label}, corner z {p[0,2]:.3f} {p[80,2]:.3f}, centre z {p[40,2]:.4f}\n")
     assert abs(p[0, 2] - 0.5) < 1e-6 and abs(p[80, 2] - 0.5) < 1e-6
+    src = open(macro).read()
+
+    def run_variant(sel, **consts):
+        code = src
+        for k, v in consts.items():
+            line = next(l for l in code.splitlines() if l.startswith(k + " = "))
+            code = code.replace(line, f"{k} = {v!r}", 1)
+        FreeCADGui.Selection.clearSelection()
+        for o in sel:
+            FreeCADGui.Selection.addSelection(o)
+        ns = {"__file__": macro, "__name__": "__main__"}
+        exec(code, ns)
+
+    # Free edges with cables: four Draft points at the corners of a flat 2x2 film.
+    pts2, _ = fr.grid(9, 9, size=(2.0, 2.0), origin=(-1.0, -1.0, 0.0))
+    m2 = doc.addObject("Mesh::Feature", "Film"); m2.Mesh = frc.arrays_to_mesh(pts2, faces)
+    marks2 = [Draft.make_point(*p) for p in [(-1, -1, 0), (1, -1, 0), (-1, 1, 0), (1, 1, 0)]]
+    doc.recompute()
+    run_variant([m2] + marks2, CABLE_TENSION=2.0)
+    q, _ = frc.mesh_to_arrays(doc.getObject("Film_relaxed"))
+    log.write(f"macro cables: bottom edge midpoint y {q[4, 1]:.4f} (arc of radius 2: {-1 + 2 - 3 ** 0.5:.4f})\n")
+    assert abs(q[4, 1] - (1 - 3 ** 0.5)) < 5e-3
+
+    # Closed solid with a constant volume.
+    box = doc.addObject("Part::Box", "Box")
+    box.Length = box.Width = box.Height = 1.0  # the default is 10 mm
+    doc.recompute()
+    run_variant([box], VOLUME_MODE="constant", MAX_LENGTH=0.15)
+    b, _ = frc.mesh_to_arrays(doc.getObject("Box_relaxed"))
+    import numpy as np
+    A = np.column_stack([2 * b, np.ones(len(b))])
+    cen = np.linalg.lstsq(A, (b * b).sum(axis=1), rcond=None)[0][:3]
+    rad = np.linalg.norm(b - cen, axis=1)
+    log.write(f"macro box bubble: radius {rad.mean():.4f} +- {rad.std():.1e} (sphere of volume 1: "
+              f"{(3 / (4 * 3.141592653589793)) ** (1 / 3):.4f})\n")
+    assert rad.std() < 1e-2 * rad.mean()
     log.write("FORMRELAX_GUI_OK\n")
 except Exception:
     log.write(traceback.format_exc())

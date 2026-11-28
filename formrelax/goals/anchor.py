@@ -22,6 +22,8 @@ class AnchorGoal(Goal):
         anchor: a zero-length spring of that stiffness towards the target.
     """
 
+    supports = True  #: holds the system in place (see relax(rigid="auto"))
+
     def __init__(self, indices, targets=None, strength=None):
         self.indices = np.atleast_1d(np.asarray(indices, dtype=np.intp))
         self.targets = None if targets is None else np.asarray(targets, dtype=float).reshape(-1, 3).copy()

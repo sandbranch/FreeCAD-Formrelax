@@ -42,7 +42,17 @@ Algorithm (per iteration, everything vectorised over particles)
    Exactly fixed particles get zero force and velocity; particles on a
    sliding line or plane keep only the components along it, so they never
    leave it (the discarded component is the support reaction).
-4. If the new velocities carry less kinetic energy than the previous
+4. Exact global constraints (``Goal.constraint``, e.g. a held volume):
+   after every move the free particles are pulled back onto ``c(x) = 0``
+   by Newton steps along the constraint gradients, and the residual and
+   velocities lose their components along those gradients (the removed
+   force is the Lagrange multiplier, such as the pressure holding a
+   volume). The multipliers go back to the goal, which adds their
+   geometric stiffness to the mass estimate.
+5. A system nothing holds (``rigid="auto"``): the residual loses the
+   part that would accelerate it as a rigid body, so a net force or
+   torque before equilibrium cannot set it drifting.
+6. If the new velocities carry less kinetic energy than the previous
    ones: kinetic-damping reset. Move back to Barnes' estimated peak
    (with our step indexing this is the midpoint of the last move,
    ``x - 0.5 dt v``), zero the velocities and restart there with a half
@@ -85,6 +95,7 @@ def relax(
     record_history: bool = False,
     callback=None,
     inplace: bool = False,
+    rigid="auto",
 ) -> Result:
     """Relax ``system`` to static equilibrium.
 
@@ -107,6 +118,13 @@ def relax(
         ``callback(iteration, positions, residual)``; return True to stop.
     inplace : bool
         Write the final positions back into ``system.positions``.
+    rigid : ``"auto"``, bool
+        Remove the force that would accelerate the system as a rigid body
+        (its net force and torque) from the residual. ``"auto"``: only when nothing holds
+        the system (no fixed or sliding particle, no goal with
+        ``supports = True`` such as an anchor), e.g. a free floating
+        bubble. A body with unbalanced loads (gravity and no support) then
+        relaxes in its accelerating frame instead of falling away.
 
     Notes
     -----
@@ -146,17 +164,76 @@ def relax(
             raise ValueError("a particle has more than one exact sliding constraint")
     free = ~fixed
 
-    def constrain(a):
+    # Exact global equality constraints (VolumeGoal "constant").
+    con_goals = [g for g in goals if g.constraint(x) is not None]
+    con_counts = [len(np.asarray(g.constraint(x)[0]).reshape(-1)) for g in con_goals]
+
+    def constrain_local(a):
         """Zero fixed rows and project sliding rows onto their allowed directions (in place)."""
         a[fixed] = 0.0
         if len(slide_idx):
             a[slide_idx] = np.einsum("kij,kj->ki", slide_P, a[slide_idx])
         return a
 
-    v = np.zeros((n, 3))
-    ke_prev = 0.0
-    resets = 0
-    history = []
+    def gather(xc):
+        """Constraint values and their gradients restricted to the allowed motions, (K,), (K, 3N)."""
+        cs, Gs = [], []
+        for g in con_goals:
+            c, G = g.constraint(xc)
+            cs.append(np.asarray(c, dtype=float).reshape(-1))
+            for Gk in np.asarray(G, dtype=float).reshape(-1, n, 3):
+                Gs.append(constrain_local(Gk.copy()).reshape(-1))
+        return np.concatenate(cs), np.array(Gs)
+
+    def correct(xc):
+        """Newton steps along the (allowed) constraint gradients back onto c = 0."""
+        for _ in range(8):
+            c, A = gather(xc)
+            if np.abs(c).max() < 1e-13:
+                break
+            lam = np.linalg.solve(A @ A.T, -c)
+            xc += (A.T @ lam).reshape(n, 3)
+
+    # A system nothing holds (no fixed, sliding or anchoring goal) is relaxed
+    # in its own rest frame: a net force or torque before equilibrium (the
+    # projected membrane force is not an energy gradient) would otherwise set
+    # it drifting or spinning, and kinetic damping would hardly ever reset.
+    # The residual loses the force m (a + alpha x d) that would accelerate it
+    # rigidly (fictitious masses m, d from the mass centre). Forces with zero
+    # net force and torque are left exactly as they are, so self equilibrated
+    # problems run exactly as before and equilibria do not change. (Removing
+    # rigid modes from the velocities as well was tried: with masses that
+    # change every step it lets a free balloon pick up a small rotation.)
+    supported = bool(fixed.any()) or len(slide_idx) > 0 or any(getattr(g, "supports", False) for g in goals)
+    use_rigid = (not supported) if rigid == "auto" else bool(rigid)
+
+    def _rigid_frame(m, xc):
+        M = m.sum()
+        cm = (m[:, None] * xc).sum(axis=0) / M
+        d = xc - cm
+        r2 = (d * d).sum(axis=1)
+        inertia = np.eye(3) * (m * r2).sum() - np.einsum("i,ij,ik->jk", m, d, d)
+        return M, d, np.linalg.pinv(inertia)
+
+    def derigid_force(R, m, xc):
+        M, d, Iinv = _rigid_frame(m, xc)
+        acc = R.sum(axis=0) / M
+        alpha = Iinv @ np.cross(d, R).sum(axis=0)
+        R -= m[:, None] * (acc + np.cross(alpha, d))
+        return R
+
+    state = {"A": None}
+
+    def project(a):
+        """Remove the components along the current constraint gradients (in place)."""
+        A = state["A"]
+        if A is not None:
+            flat = a.reshape(-1)
+            flat -= A.T @ np.linalg.solve(A @ A.T, A @ flat)
+        return a
+
+    def constrain(a):
+        return project(constrain_local(a))
 
     def masses(stiffness):
         s = stiffness.copy()
@@ -166,9 +243,38 @@ def relax(
         s[s <= 0.0] = floor
         return mass_factor * dt * dt * s
 
-    R, S = _evaluate(goals, x, n)
-    constrain(R)
-    m = masses(S)
+    def evaluate(xc):
+        """Constrained residual and fictitious masses at ``xc``."""
+        R, S = _evaluate(goals, xc, n)
+        constrain_local(R)
+        if con_goals:
+            _, A = gather(xc)
+            state["A"] = A
+            lam = -np.linalg.solve(A @ A.T, A @ R.reshape(-1))
+            k = 0
+            for g, kk in zip(con_goals, con_counts):
+                g.constraint_reaction(xc, lam[k:k + kk], S)
+                k += kk
+            project(R)
+        m = masses(S)
+        if use_rigid:
+            derigid_force(R, m, xc)
+            # The removed force can have a part along the constraint gradients,
+            # which no motion relaxes; take it out again. A closed mesh's volume
+            # gradient has no net force or torque, so R stays free of rigid parts.
+            if con_goals:
+                project(R)
+        return R, m
+
+    if con_goals:
+        correct(x)
+
+    v = np.zeros((n, 3))
+    ke_prev = 0.0
+    resets = 0
+    history = []
+
+    R, m = evaluate(x)
     # First step is a half step (leapfrog start from rest).
     v[free] = 0.5 * dt * R[free] / m[free, None]
 
@@ -178,9 +284,9 @@ def relax(
     while not converged and it < max_iter:
         it += 1
         x[free] += dt * v[free]
-        R_new, S = _evaluate(goals, x, n)
-        constrain(R_new)
-        m = masses(S)
+        if con_goals:
+            correct(x)
+        R_new, m = evaluate(x)
         v_new = v + dt * R_new / m[:, None]
         constrain(v_new)
         ke = 0.5 * float(np.sum(m * np.sum(v_new * v_new, axis=1)))
@@ -190,9 +296,9 @@ def relax(
             # Barnes' peak estimate x* = x(t+2) - 1.5 dt v(t+3/2) + 0.5 dt^2 R(t+1) / m,
             # with x(t+2) not yet taken, reduces exactly to x(t+1) - 0.5 dt v(t+1/2).
             x[free] -= 0.5 * dt * v[free]
-            R, S = _evaluate(goals, x, n)
-            constrain(R)
-            m = masses(S)
+            if con_goals:
+                correct(x)
+            R, m = evaluate(x)
             v = np.zeros((n, 3))
             v[free] = 0.5 * dt * R[free] / m[free, None]
             ke_prev = 0.0

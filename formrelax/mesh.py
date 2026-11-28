@@ -74,3 +74,30 @@ def grid_faces(nx: int, ny: int) -> np.ndarray:
     a, b = idx[:-1, :-1].ravel(), idx[:-1, 1:].ravel()
     c, d = idx[1:, :-1].ravel(), idx[1:, 1:].ravel()
     return np.vstack([np.column_stack([a, b, d]), np.column_stack([a, d, c])])
+
+
+def icosphere(levels: int = 2, radius: float = 1.0, center=(0.0, 0.0, 0.0)):
+    """Geodesic sphere: an icosahedron with each triangle split in four ``levels`` times.
+
+    Returns ``(points, faces)``, faces wound outwards. Vertex counts are
+    12, 42, 162, 642, 2562, ... (``10 * 4**levels + 2``).
+    """
+    t = (1.0 + 5.0**0.5) / 2.0
+    v = np.array([[-1, t, 0], [1, t, 0], [-1, -t, 0], [1, -t, 0], [0, -1, t], [0, 1, t],
+                  [0, -1, -t], [0, 1, -t], [t, 0, -1], [t, 0, 1], [-t, 0, -1], [-t, 0, 1]], float)
+    v /= np.linalg.norm(v, axis=1)[:, None]
+    f = np.array([[0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11], [1, 5, 9], [5, 11, 4],
+                  [11, 10, 2], [10, 7, 6], [7, 1, 8], [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8],
+                  [3, 8, 9], [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1]], dtype=np.intp)
+    for _ in range(int(levels)):
+        e = np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), axis=1)
+        uniq, inv = np.unique(e, axis=0, return_inverse=True)
+        inv = inv.reshape(3, -1)
+        mid = v[uniq[:, 0]] + v[uniq[:, 1]]
+        mid /= np.linalg.norm(mid, axis=1)[:, None]
+        ab, bc, ca = (len(v) + inv[k] for k in range(3))
+        v = np.vstack([v, mid])
+        a, b, c = f[:, 0], f[:, 1], f[:, 2]
+        f = np.vstack([np.column_stack([a, ab, ca]), np.column_stack([b, bc, ab]),
+                       np.column_stack([c, ca, bc]), np.column_stack([ab, bc, ca])])
+    return radius * v + np.asarray(center, dtype=float), f

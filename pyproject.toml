@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "formrelax"
-version = "0.3.0"
+version = "0.4.0"
 description = "CAD-independent form finding by dynamic relaxation (pure Python + NumPy)"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -19,3 +19,5 @@ packages = ["formrelax", "formrelax.goals"]
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+addopts = "-m 'not slow'"
+markers = ["slow: refinement studies (run with -m slow)"]

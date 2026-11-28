@@ -13,7 +13,8 @@ log=$(FORMRELAX_OUT="$out" systemd-run --user --scope -q -p MemoryMax=2G -p Memo
     flatpak run --env=FORMRELAX_OUT="$out" --filesystem="$repo" --filesystem="$out_dir" \
     --command=FreeCADCmd org.freecad.FreeCAD "$here/tests/fc_test_adapter.py" 2>&1) || true
 echo "$log" | grep -v '^FreeCAD [0-9]\|^(C) \|^FreeCAD is free' || true
-echo "$log" | grep -q FORMRELAX_FREECAD_OK || { echo "FreeCAD test FAILED"; exit 1; }
+echo "$log" | grep -q FORMRELAX_FREECAD_OK || { cat "$out.progress" 2>/dev/null; echo "FreeCAD test FAILED"; exit 1; }
+cat "$out.progress"
 python3 "$here/tests/native_check.py" "$out" "$repo"
 
 # Offscreen GUI run of the macro (selection driven); one FreeCAD at a time.

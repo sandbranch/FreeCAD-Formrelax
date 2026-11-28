@@ -8,7 +8,8 @@ adapters live in the projects that use it.
 
 Status: early. The data model, the solver and the `LengthGoal`,
 `AnchorGoal`, `SlidingAnchorGoal`, `LoadGoal`, `GravityGoal`,
-`PressureGoal`, `MembraneGoal` (soap film) and `CSTMembraneGoal`
+`PressureGoal`, `VolumeGoal` (gas law or constant volume), `CableGoal`
+(edge cables), `MembraneGoal` (soap film) and `CSTMembraneGoal`
 (elastic membrane) goals exist and are tested against analytical results. A
 FreeCAD adapter and macro live in `hosts/freecad/`. See `CLAUDE.md` for
 the plan.
@@ -18,7 +19,8 @@ the plan.
 ```sh
 pip install -e .            # needs numpy only
 pip install -e .[test]      # adds pytest and scipy for the tests
-python -m pytest -s
+python -m pytest -s          # about 40 s
+python -m pytest -s -m slow  # refinement studies, about 16 s more
 ```
 
 ## Example: a hanging chain
@@ -107,6 +109,59 @@ Pulling the rings further apart than about 0.6627 radii (`H` above 0.6627
 here) leaves no catenoid: the film pinches off and the solver reports no
 convergence.
 
+## Example: soap bubbles (gas law, constant volume)
+
+A closed soap film under a constant pressure has no stable equilibrium
+(the Laplace pressure `2 sigma / R` falls as the bubble grows). Trap the
+gas instead:
+
+```python
+import numpy as np
+import formrelax as fr
+
+points, faces = fr.mesh.icosphere(3)                  # 642 vertices, wound outwards
+start = points / np.abs(points).max(axis=1)[:, None]  # squash it into a cube
+
+bubble = fr.ParticleSystem(start)
+vol = fr.VolumeGoal(faces, "constant")                # hold the starting volume exactly
+bubble.add(fr.MembraneGoal(faces, tension=1.0), vol)
+x = fr.relax(bubble, tol=1e-10).positions             # a sphere of the cube's volume
+R = (3 * vol.volume_target / (4 * np.pi)) ** (1 / 3)
+print(np.linalg.norm(x - x.mean(0), axis=1).mean() / R, vol.pressure * R / 2)  # 1.0029, 1.0010
+
+gas = fr.VolumeGoal(faces, "gas", volume=4 / 3 * np.pi, pressure=1.0)  # p = p0 V0 / V
+# optional: gamma=1.4 (adiabatic), ambient=outside pressure
+```
+
+`"constant"` is an exact constraint, not a stiff penalty: the solver
+pulls the particles back onto the volume after every step and removes the
+force along the volume gradient; that removed force is the pressure, in
+`vol.pressure` afterwards. For an open mesh (a film on a ring) the volume
+is that of the cones from `origin` to the triangles: put `origin` in the
+plane of a flat boundary and it is exactly the volume under the film.
+
+## Example: free edges with cables
+
+A film held only at a few points needs cables along its free edges. With
+a cable of tension `T` the film pulls each edge into a circular arc of
+radius `T / sigma` between supports:
+
+```python
+n = 17
+points, _ = fr.grid(n, n, size=(2, 2), origin=(-1, -1, 0))
+faces = fr.mesh.grid_faces(n, n)
+film = fr.ParticleSystem(points)
+film.add(fr.MembraneGoal(faces, tension=1.0),
+         fr.edge_cables(faces, tension=2.0),           # constant tension cables on all free edges
+         fr.AnchorGoal([0, n - 1, n * (n - 1), n * n - 1]))
+x = fr.relax(film, tol=1e-10).positions               # four arcs of radius 2 through the corners
+```
+
+`edge_cables(faces, stiffness=k, points=points, rest_factor=0.9)` makes
+elastic, tension only `LengthGoal` cables instead (prestressed by the
+shorter rest length); the arc radius is then the cable's resulting
+tension over `sigma`.
+
 ## Edge springs or triangles?
 
 A net of edge springs (`LengthGoal`) is a cable net: its effective
@@ -121,7 +176,9 @@ use the triangle goals, whose result does not depend on the mesh:
   the normal part of the triangle area gradient; a tangent-plane-only
   force density net keeps the vertices spread over the surface (the pure
   area gradient lets triangles collapse). `tangential=None` gives the
-  plain area gradient. Needs the whole boundary held.
+  plain area gradient. Needs the whole boundary held, or cables on the
+  free edges (at boundary vertices the film's in-surface pull across the
+  edge is kept, which is what bends an edge cable).
 - `CSTMembraneGoal(faces, young, poisson, thickness, prestress=0, reference=None)`:
   linear elastic (St. Venant-Kirchhoff) plane stress triangles with a
   reference shape, for stretch under load.
@@ -135,8 +192,11 @@ optionally adds pressure, relaxes and writes a new `Mesh::Feature`. The
 `model` argument picks the surface model: `"membrane"` (a `MembraneGoal`,
 mesh independent), `"force_density"` or `"spring"` (one `LengthGoal` per
 edge). The default `"auto"` uses the membrane when the whole boundary is
-held and the force density net otherwise (a soap film with a free edge
-has no equilibrium). It adds the repository to
+held, the free edges get cables (`cable_tension=` or `cable_stiffness=`)
+or a closed mesh gets a volume (`volume_mode="gas"` with `gas_pressure=`,
+or `volume_mode="constant"`), and the force density net otherwise (a
+soap film with an uncabled free edge has no equilibrium). Closed meshes
+wound inwards are flipped. It adds the repository to
 `sys.path` itself, so nothing needs installing into FreeCAD; it works
 with FreeCAD 1.1.4's bundled numpy 2.4.4.
 
@@ -146,12 +206,17 @@ import formrelax_freecad as frc
 new_obj, result = frc.relax_object(App.ActiveDocument.Mesh)   # boundary held
 new_obj, result = frc.relax_object(obj, anchors=None,         # corners lifted
     anchor_points=[(0, 0, 0.5), (1, 0, 0), (0, 1, 0), (1, 1, 0.5)])
+new_obj, result = frc.relax_object(App.ActiveDocument.Box,    # a Part solid as a bubble
+    volume_mode="constant")
+new_obj, result = frc.relax_object(obj, anchors=corner_ids,   # free edges on cables
+    cable_tension=2.0)
 ```
 
 `hosts/freecad/FormRelax.FCMacro` does the same from the GUI: select a
 mesh (or Part object), optionally plus some Draft points to pull the
 nearest mesh vertices to, and run it. Settings are at the top of the
-macro. `hosts/freecad/run_freecad_tests.sh` runs the headless FreeCAD
+macro (`VOLUME_MODE`, `GAS_PRESSURE` for closed meshes; `CABLE_TENSION`
+or `CABLE_STIFFNESS` for free edges). `hosts/freecad/run_freecad_tests.sh` runs the headless FreeCAD
 check (flatpak `org.freecad.FreeCAD`).
 
 ## Concepts
@@ -173,6 +238,12 @@ check (flatpak `org.freecad.FreeCAD`).
     symmetry planes (give members lying in the plane half stiffness).
   - `PressureGoal(faces, pressure)`: `p * area * normal` per triangle, a
     third to each vertex; positive pushes along the right-hand normal.
+  - `VolumeGoal(faces, mode="gas"|"constant", volume=None, pressure=1.0, gamma=1.0, ambient=0.0, origin=0)`:
+    trapped gas `p = pressure (volume / V)^gamma - ambient`, or the
+    volume held exactly (see the bubble example).
+  - `CableGoal(edges, tension)`: constant tension cables;
+    `edge_cables(faces, tension=... | stiffness=..., points, rest_factor, exclude)`
+    puts cables (or elastic tension only `LengthGoal`s) on every free edge.
   - `MembraneGoal(faces, tension=1.0, tangential=1.0)` and
     `CSTMembraneGoal(...)`: see "Edge springs or triangles?" above.
   - `LoadGoal(indices, forces)` and `GravityGoal(g)` for external loads.
@@ -181,10 +252,16 @@ check (flatpak `org.freecad.FreeCAD`).
   iterations, residual, resets). It stops when the largest residual force
   on any free particle is below `tol`, so the answer is a force
   equilibrium of the goals, not an artefact of the iteration count. The
-  input system's positions are left alone unless `inplace=True`.
+  input system's positions are left alone unless `inplace=True`. A system
+  nothing holds (a floating bubble) is relaxed without rigid drift
+  (`rigid="auto"`).
 - `formrelax.mesh`: `edges_from_faces`, `boundary_vertices`,
   `boundary_edges`, `grid_faces`, `nearest_vertices`,
-  `merge_duplicate_points`, for building systems from triangle meshes.
+  `merge_duplicate_points`, `icosphere`, for building systems from
+  triangle meshes.
+- Custom goals can add exact scalar constraints through
+  `Goal.constraint(x)` (values and gradients) and receive the multipliers
+  in `Goal.constraint_reaction`; `VolumeGoal("constant")` is the example.
 
 ## What it is not
 

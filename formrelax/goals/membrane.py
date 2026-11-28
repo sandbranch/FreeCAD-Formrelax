@@ -79,6 +79,16 @@ class MembraneGoal(Goal):
       along the surface without changing its shape (up to discretisation
       error), and it also takes up tangential parts of other loads.
 
+    * free edges: at a boundary vertex the film's pull in the surface,
+      perpendicular to the edge (the conormal direction), is real physics,
+      not a mesh artefact: it is what bends an edge cable into an arc of
+      radius ``T / sigma``. So boundary vertices get the full area gradient
+      force minus its component along the boundary tangent ``t`` (the
+      boundary direction projected into the tangent plane), and the net
+      along ``t``, taken from the boundary edges alone (so it vanishes for
+      evenly spaced edge nodes and puts no spurious load along an edge
+      cable). On anchored boundary vertices this changes nothing.
+
     The result is no longer the gradient of an energy (``energy`` still
     reports ``sigma * area``). ``tangential=None`` applies the plain area
     gradient instead (a true discrete minimal surface in the sense of
@@ -103,6 +113,13 @@ class MembraneGoal(Goal):
             inv = inv.reshape(-1)
             cnt = np.bincount(inv, minlength=len(self._edges))
             self._edge_q = self.tangential * np.bincount(inv, weights=t, minlength=len(self._edges)) / cnt
+            # Boundary edges, directed as in their face (each boundary vertex has two).
+            d = np.concatenate([self.faces[:, [0, 1]], self.faces[:, [1, 2]], self.faces[:, [2, 0]]])
+            und = np.sort(d, axis=1)
+            _, inv2, cnt2 = np.unique(und, axis=0, return_inverse=True, return_counts=True)
+            isb = cnt2[inv2.reshape(-1)] == 1
+            self._bedges = d[isb]
+            self._bedge_q = self.tangential * np.tile(np.abs(self.tension), 3)[isb]
 
     def areas(self, x: np.ndarray) -> np.ndarray:
         a, b, c = x[self.faces[:, 0]], x[self.faces[:, 1]], x[self.faces[:, 2]]
@@ -152,12 +169,45 @@ class MembraneGoal(Goal):
 
         fn = np.einsum("ij,ij->i", fm, nv)
         tn = np.einsum("ij,ij->i", ft, nv)
-        force += fn[:, None] * nv + (ft - tn[:, None] * nv)
+        out = fn[:, None] * nv + (ft - tn[:, None] * nv)
         # The projector turns with the vertex normal: |dP/dx| <= 2 |dN/dx| / |N|,
         # and the rows of dN/dx sum to at most the adjacent perimeters.
         rot = np.zeros(npt)
         rot[used] = 2.0 * P[used] / Nn[used]
-        stiffness += s + rot * (np.linalg.norm(fm, axis=1) + np.linalg.norm(ft, axis=1))
+        mag = np.linalg.norm(fm, axis=1) + np.linalg.norm(ft, axis=1)
+        extra = rot * mag
+
+        if len(self._bedges):
+            # Free edge: full film force except along the boundary tangent t,
+            # the net only along t.
+            bi, bj = self._bedges[:, 0], self._bedges[:, 1]
+            de = x[bj] - x[bi]
+            traw = np.zeros((npt, 3))
+            scatter_add(traw, bi, de)
+            scatter_add(traw, bj, de)
+            b = np.unique(self._bedges)
+            tr = traw[b]
+            tp = tr - np.einsum("ij,ij->i", tr, nv[b])[:, None] * nv[b]
+            tpn = np.linalg.norm(tp, axis=1)
+            ok = tpn > 0.0
+            b, tp, tpn, tr = b[ok], tp[ok], tpn[ok], tr[ok]
+            t = tp / tpn[:, None]
+            fmt = np.einsum("ij,ij->i", fm[b], t)
+            # Mesh control along the edge from the boundary edges only: it
+            # vanishes when the edge nodes are evenly spaced, so it puts no
+            # spurious tangential load on an edge cable.
+            fb = np.zeros((npt, 3))
+            qd = self._bedge_q[:, None] * de
+            scatter_add(fb, bi, qd)
+            scatter_add(fb, bj, -qd)
+            ftt = np.einsum("ij,ij->i", fb[b], t)
+            out[b] = fm[b] + (ftt - fmt)[:, None] * t
+            # |d(t t^T)| <= 2 |dt|; the rows of dt/dx sum to at most
+            # (2 + 2 |t_raw| P / |N|) / |t_proj| (two neighbours, normal turning).
+            dt_rows = (2.0 + np.linalg.norm(tr, axis=1) * rot[b]) / tpn
+            extra[b] = 2.0 * dt_rows * (mag[b] + np.linalg.norm(fb[b], axis=1))
+        force += out
+        stiffness += s + extra
 
     def energy(self, x):
         return float(np.sum(self.tension * self.areas(x)))

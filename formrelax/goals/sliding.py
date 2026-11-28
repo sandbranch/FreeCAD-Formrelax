@@ -45,6 +45,8 @@ class SlidingAnchorGoal(Goal):
     ``fixed`` flag overrides it.
     """
 
+    supports = True  #: holds the system in place (see relax(rigid="auto"))
+
     def __init__(self, indices, kind, vectors, origins=None, strength=None):
         self.indices = np.atleast_1d(np.asarray(indices, dtype=np.intp))
         if kind not in ("line", "plane"):

@@ -7,6 +7,13 @@
 # nearest to each point is moved to that point and held, and the boundary
 # is free (set HOLD_BOUNDARY = True to hold it as well).
 #
+# Closed mesh or solid (a bubble, a cushion): set VOLUME_MODE to "gas" (gas
+# law, needs GAS_PRESSURE) or "constant" (volume held exactly); nothing
+# needs anchoring. Open mesh with chosen anchor points and free edges: set
+# CABLE_TENSION (or CABLE_STIFFNESS) to put cables along the free edges; a
+# membrane edge between two anchors then becomes an arc of radius
+# CABLE_TENSION / STIFFNESS.
+#
 # Copy this macro into your FreeCAD macro folder or run it in place; it
 # finds formrelax_freecad.py through FORMRELAX_DIR below, or next to itself.
 
@@ -22,6 +29,14 @@ PRESSURE = None            # e.g. 0.05 to inflate along the face normals
 HOLD_BOUNDARY = False      # only used when points are selected
 MAX_LENGTH = "auto"        # Part faces only: triangle size (MeshPart); "auto" = bbox diagonal / 30
 TESSELLATION = 0.1         # Part faces only, when MAX_LENGTH = None (OpenCASCADE deflection)
+VOLUME_MODE = None         # closed meshes: None, "gas" or "constant"
+VOLUME = None              # gas: reference volume V0; constant: held volume; None = starting volume
+GAS_PRESSURE = None        # gas: absolute pressure at VOLUME, e.g. 1.0
+GAMMA = 1.0                # gas: 1 isothermal, 1.4 adiabatic air
+AMBIENT = 0.0              # gas: outside pressure
+CABLE_TENSION = None       # open meshes: constant tension edge cables on the free edges, e.g. 2.0
+CABLE_STIFFNESS = None     # or elastic tension only edge cables (stiffness per edge segment)
+CABLE_REST_FACTOR = 1.0    # elastic cables: rest length / starting length (< 1 prestresses)
 
 import FreeCAD
 import FreeCADGui
@@ -49,9 +64,22 @@ else:
         pressure=PRESSURE,
         tessellation=TESSELLATION,
         max_length=MAX_LENGTH,
+        volume_mode=VOLUME_MODE,
+        volume=VOLUME,
+        gas_pressure=GAS_PRESSURE,
+        gamma=GAMMA,
+        ambient=AMBIENT,
+        cable_tension=CABLE_TENSION,
+        cable_stiffness=CABLE_STIFFNESS,
+        cable_rest_factor=CABLE_REST_FACTOR,
     )
+    info = result.info
     msg = "converged" if result.converged else "NOT converged"
+    extra = ""
+    if info["volume_goal"] is not None:
+        g = info["volume_goal"]
+        extra = f", volume {g.volume(result.positions):.6g}, net pressure {g.pressure:.6g}"
     FreeCAD.Console.PrintMessage(
-        f"FormRelax: {new.Label} ({MODEL}): {msg} after {result.iterations} iterations, "
-        f"residual {result.residual:.2e}\n"
+        f"FormRelax: {new.Label} ({info['model']}): {msg} after {result.iterations} iterations, "
+        f"residual {result.residual:.2e}{extra}\n"
     )

@@ -295,3 +295,158 @@ Fixes the open point above: results no longer depend on the triangulation.
   - CST: no wrinkling (tension field) model, so compressed regions are
     not physical; DR on a flat unstressed sheet is slow (no out of plane
     stiffness until it stretches).
+
+### Volume goals and edge cables (2026-11-28)
+
+Done, tested, committed locally (not pushed). 70 pytest tests (about
+40 s) plus 4 refinement studies marked `slow` (`pytest -m slow`, about
+16 s; deselected by default via `addopts` in pyproject). Version 0.4.0.
+Closes both open points above (bubble stability, free edges).
+
+- `VolumeGoal(faces, mode, volume, pressure, gamma, ambient, origin)`
+  (`formrelax/goals/volume.py`). Volume = cones from `origin` (exact for
+  closed meshes; for an open mesh on a flat ring, `origin` in the ring
+  plane gives exactly the volume under the film).
+  - `"gas"`: `p = p0 (V0/V)^gamma - ambient`, applied as the follower
+    pressure force `p dV/dx`; it is `-grad` of `-int p dV` (finite
+    difference test, gamma 1 and 1.4 with ambient). Stiffness bound: exact
+    Gershgorin row sums of the volume Hessian (per neighbour skew blocks
+    summed first, so the origin cancels on interior edges) times `|p|`,
+    plus `|dp/dV| |g_a| sum |g_j|` for the rank-one gas term; FD Jacobian
+    test shows it bounds (row sums hit 1.0 of it for the Hessian part).
+  - `"constant"`: exact constraint via a new solver hook,
+    `Goal.constraint(x) -> (c, dc/dx)` and
+    `Goal.constraint_reaction(x, multipliers, stiffness)`. The solver
+    Newton-projects the free particles back onto `c = 0` along the
+    (fixed/sliding-restricted) gradients after every move and reset, and
+    removes the gradient components of residual and velocity; the
+    multiplier is the holding pressure (`goal.pressure`), and its
+    geometric stiffness `|p| H_a` goes into the fictitious masses. Volume
+    held to 1e-13 relative. Composes with exact sliding supports (the
+    gradient is projected first, so the combined projection is exact).
+    Chosen over a stiff penalty because a penalty inflates the fictitious
+    masses and slows DR; gas mode with large gamma is that penalty.
+  - Gas mode refuses a non-positive volume (a flat start has V = 0,
+    infinite gas pressure: start with a slight dome).
+- `MembraneGoal` free edges: at boundary vertices the force is now the
+  full area gradient minus its component along the boundary tangent `t`
+  (boundary direction projected into the tangent plane), and the mesh
+  control along `t` comes from the boundary edges only. Without this the
+  normal-only projection threw away the film's in-surface pull across a
+  free edge (what bends an edge cable). First version took the full
+  net's `t` part: with an elastic cable that acted as a fake tangential
+  load (tension spread 50 %, arc radius 5 % off and not shrinking with
+  refinement); boundary-only control vanishes for evenly spaced edge
+  nodes, giving tension spread 1e-10. Anchored boundaries unaffected
+  (all old tests unchanged). Stiffness bound extended for the turning
+  `t`; the existing FD bound test on the fan (all outer vertices are
+  boundary) still passes.
+- Free floating systems (`relax(rigid="auto")`, new): found while
+  probing a slow FreeCAD run (that run itself was slow because a default
+  `Part::Box` is 10 mm, so `max_length=0.15` gave 24 320 points; the
+  tests now set it to 1). On the unit MeshPart box (356 points) the
+  bubble never converged at all. The projected membrane
+  force is not an energy gradient, so on an irregular closed mesh it has
+  a net force (0.03 to 0.07 here) until equilibrium; with nothing holding
+  it the bubble accelerated away (centroid at x = 24, still unrelaxed),
+  kinetic energy kept rising, so almost no resets. The icosphere tests
+  missed it (symmetry cancels the net force; a jittered icosphere does
+  not drift enough either). Fix: when no particle is fixed or sliding and
+  no goal has `supports = True` (AnchorGoal, SlidingAnchorGoal), the
+  solver removes from the residual the force `m (a + alpha x d)` that
+  would accelerate the body rigidly (fictitious masses), then re-projects
+  off the constraint gradients (the removed force had a part along the
+  volume gradient that set a 1.7e-5 residual floor). Self equilibrated
+  forces are untouched, so old free problems run bit for bit the same.
+  Tried and dropped: removing rigid modes from residual and velocities in
+  the Euclidean metric (a free balloon with a chiral UV triangulation
+  ended rotated by 1.3e-3 rad; a valid placement of a free body, but the
+  half balloon comparison test caught it), and mass weighted velocity
+  removal (still 1.6e-5 rotation, since the masses change every step).
+  The MeshPart box mesh is a test fixture (`tests/data/meshpart_box_0p15.npz`):
+  with rigid modes kept it drifts 2.7 in 1000 iterations; removed, it
+  converges in 2449 to a sphere within 1.2e-2 (multiplier 4e-3).
+  Sphere radii are measured with a least squares centre: the vertex mean
+  is off when vertices cluster (the OCC sphere has valence 40 poles).
+- `CableGoal(edges, tension)` (`formrelax/goals/cable.py`): constant
+  tension cable (energy `T l`, stiffness `T/l`), the cable analogue of
+  constant sigma. `edge_cables(faces, tension=T | stiffness=k, points,
+  rest_factor, exclude)` builds it, or elastic tension only `LengthGoal`
+  cables, on all boundary edges. `mesh.icosphere(levels, radius, center)`
+  added (vectorised).
+- Measured (tests/test_volume.py, tests/test_cables.py; sigma = 1;
+  icosphere levels 2/3/4 = 162/642/2562 vertices):
+  - gas law bubble from an ellipsoid, `R^2 = 3 p0 V0 / (8 pi sigma)`:
+    mean radius error 9.46e-3, 2.37e-3, 5.93e-4 (ratios 3.99, 4.00);
+    radius spread 1.4e-3 at 642; gas pressure vs `2 sigma / R_measured`
+    3.8e-3 at 642. Adiabatic (gamma 1.4) with ambient pressure, R by
+    root finding: 2.7e-3 at 642.
+  - constant volume, cube start (and ellipsoid start, same numbers): ends
+    as the sphere of the same volume, radius error 1.14e-2, 2.85e-3,
+    7.13e-4 (O(h^2)); spread 1.4e-3 at 642; multiplier vs `2 sigma / R`
+    3.8e-3, 9.6e-4. 139 to 802 iterations, 0.2 to 5 s.
+  - film on a ring of radius 1 holding the cap volume (disk of rings
+    6k points, 127/469/1801 vertices): hemisphere (h = 1) max distance
+    from the sphere / R 1.98e-2, 4.90e-3, 1.22e-3; h = 0.5: 6.9e-3,
+    1.7e-3, 4.3e-4; multiplier vs `2 sigma / R` 2.7e-3 to 3.2e-3 at 469.
+    Gas law cap (`p0 V0 / V(h) = 2 sigma / R(h)`, h = 0.42057 by
+    root finding): 2.9e-3, 7.2e-4.
+  - bubble on a plane (edge on an exact sliding plane plus the exact
+    volume): hemisphere, 1.2e-2, 3.1e-3; edge stays on z = 0 to 1e-14.
+  - square film, corners anchored, all four edges on cables, vs arcs of
+    radius `T / sigma` through the corners: constant tension T = 2, max
+    distance / R 3.3e-4, 8.3e-5, 2.1e-5 at 9, 17, 33 per side (ratio
+    4.0; the discrete balance is `R = T / (sigma cos(alpha/2))`). Elastic
+    tension only cables (EA 20, rest 0.9): resulting T = 2.745, arc vs
+    `T_actual / sigma` 8.1e-5, 2.0e-5, 5.0e-6; tension uniform to 1e-10
+    and edge nodes evenly spaced (segment ratio 1 + 1e-9). T/sigma = 1.5
+    also converges (1.4e-3, 3.5e-4). T/sigma = 1.25 does not, and should
+    not: an arc leaves its corner at angle theta to the chord with
+    sin theta = (c/2) / R, and on a square the two arcs at a corner stay
+    apart only while 90 deg - 2 theta > 0, i.e. T/sigma > sqrt(2) here.
+    At 1.25 they would cross; the corner triangle collapses (area 1e-17)
+    and the residual stalls (0.15 to 0.5).
+  - 3D tent (corners at alternating heights, cabled edges) converges and
+    keeps the half-turn symmetry to 1e-8.
+- FreeCAD adapter: `volume_mode=None|"gas"|"constant"`, `volume`,
+  `gas_pressure`, `gamma`, `ambient`; `cable_tension` or
+  `cable_stiffness` + `cable_rest_factor` (cables on all free edges
+  except those between two anchors). Auto model: membrane also when the
+  free edges get cables, or the mesh is closed with a volume mode. A
+  closed mesh wound inwards is flipped (`info["flipped"]`). Unanchored is
+  allowed with a volume. `relax_object` attaches `result.info` (with
+  the volume goal, so `result.info["volume_goal"].pressure`). Macro:
+  `VOLUME_MODE`, `VOLUME`, `GAS_PRESSURE`, `GAMMA`, `AMBIENT`,
+  `CABLE_TENSION`, `CABLE_STIFFNESS`, `CABLE_REST_FACTOR`; the report
+  line prints volume and pressure.
+- FreeCAD checks (run_freecad_tests.sh, all passed, about 20 s for the
+  headless part; it now also writes a timed progress file, since
+  FreeCADCmd only flushes stdout at exit): earlier results unchanged
+  (saddle, pillows, hypar to the same digits; FreeCAD numpy 2.4.4 vs
+  native 2.3.5 still bit identical). New:
+  - Part box 1x1x1, MeshPart 0.15 (356 points), constant volume: sphere,
+    volume 1.000000000000, radius error mean 7.7e-3, max 1.2e-2,
+    pressure 3.2370 vs `2 sigma / R` 3.2240; 2449 iterations.
+  - Part sphere R = 1, MeshPart 0.15 (869 points, valence 40 at the
+    poles), gas law p0 = 1, V0 = 4/3 pi: mean radius 0.71969 vs analytic
+    0.70711 (1.8e-2, max 2.7e-2; the coarse, uneven mesh).
+  - flat 17x17 film, four corners, `cable_tension=2`: edge vs arc of
+    radius 2, max distance 1.65e-4 (sag 0.2678, exact 0.2679).
+  - offscreen GUI macro: cables variant (4 Draft points,
+    `CABLE_TENSION = 2.0`): edge midpoint y -0.7327 vs arc -0.7321;
+    box with `VOLUME_MODE = "constant"`: radius 0.6252 +- 9.9e-4 (the
+    sphere of volume 1 has 0.6204; inscribed polyhedron, h^2 error).
+- Open points:
+  - Free edges: only constant tension or elastic cables along the whole
+    boundary; no per edge cable choice in the adapter (`edge_cables`
+    with `exclude` can do it in code). Arcs on a square need
+    `T / sigma > sqrt(2)` (geometry, see above).
+  - The projected membrane is not an energy gradient; free floating
+    systems rely on the rigid mode removal. Iteration counts on
+    irregular closed meshes (2000 to 3000) are several times the
+    icosphere ones (400 to 800).
+  - Uneven meshes (OCC sphere poles) cost accuracy (2.7e-2 at 869
+    points); a remeshing step or Mefisto on the whole solid could help.
+  - `"constant"` mode on an open mesh measures the cone volume from
+    `origin`; only exact when the boundary is fixed (or planar with
+    `origin` in its plane, or sliding on that plane).

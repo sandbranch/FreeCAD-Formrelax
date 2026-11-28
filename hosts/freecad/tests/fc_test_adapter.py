@@ -14,6 +14,17 @@ import traceback
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
+import time  # noqa: E402
+
+# FreeCADCmd buffers stdout until exit, so progress goes to a file as well.
+_PROGRESS = open(os.environ.get("FORMRELAX_OUT", os.path.expanduser("~/formrelax_fc_out.json")) + ".progress", "w")
+_T0 = time.time()
+
+
+def step(name):
+    _PROGRESS.write(f"{time.time() - _T0:7.1f} s  {name}\n")
+    _PROGRESS.flush()
+
 try:
     import numpy as np
     import FreeCAD
@@ -36,6 +47,7 @@ try:
 
     doc = FreeCAD.newDocument("formrelax_test")
 
+    step("1 saddle")
     # 1. Flat 11x11 grid mesh with two opposite corners raised by 0.5.
     n, h = 11, 0.5
     pts, _ = fr.grid(n, n, size=(1.0, 1.0))
@@ -77,6 +89,7 @@ try:
     out["faces"] = faces.tolist()
     out["corners"] = corners
 
+    step("2 anchor points")
     # 2. Raised corners given as points (the macro's workflow): flat grid,
     #    the corners pulled to target positions.
     flat = doc.addObject("Mesh::Feature", "Flat")
@@ -88,6 +101,7 @@ try:
     print(f"anchor_points route vs index route: max diff {d2:.2e}")
     assert r2.converged and d2 < 1e-6
 
+    step("3 pillow")
     # 3. A pillow: same flat mesh, boundary held, pressure up. "auto" picks the
     #    triangle membrane (surface tension 1) because the whole boundary is held;
     #    the old edge model ("force_density", every edge, diagonals too) for comparison.
@@ -103,6 +117,7 @@ try:
               f"rel error {(rp3[c, 2] - series) / series:+.3f}")
     out["pillow"] = pillow
 
+    step("3b irregular pillow")
     # 3b. Pillow on an irregular mesh of the same square from MeshPart (Mefisto).
     try:
         import MeshPart
@@ -139,6 +154,7 @@ try:
     except ImportError:
         print("MeshPart not available; irregular pillow skipped")
 
+    step("4 Part hypar")
     # 4. A Part face: the ruled surface between two skew lines is a hypar.
     e1 = Part.LineSegment(FreeCAD.Vector(0, 0, 0), FreeCAD.Vector(1, 0, h)).toShape()
     e2 = Part.LineSegment(FreeCAD.Vector(0, 1, h), FreeCAD.Vector(1, 1, 0)).toShape()
@@ -155,6 +171,7 @@ try:
              ("auto", "mefisto", dict(max_length=0.05)),
              ("force_density", "mefisto", dict(max_length=0.05))]
     for model, mesher, kw in cases:
+        step(f"  hypar {model} {mesher}")
         new4, r4 = frc.relax_object(pobj, name=f"Hypar_{model}_{mesher}", tol=1e-10, model=model, **kw)
         p4, f4 = frc.mesh_to_arrays(new4)
         # Distance from the hypar z(x, y) = h (x + y - 2 x y) (bilinear through the corners)
@@ -167,6 +184,70 @@ try:
         out["hypar"][f"{model}/{mesher}"] = {"points": p4.tolist(), "faces": f4.tolist()}
     out["hypar_h"] = h
 
+    step("5 bubbles")
+    # 5. Closed solids: a Part box held at constant volume becomes the sphere of
+    #    the same volume; a Part sphere with an isothermal gas law settles where
+    #    p0 V0 / V = 2 sigma / R, R^2 = 3 p0 V0 / (8 pi sigma).
+    def sphere_fit(x):
+        """Least squares centre; the vertex mean is off when vertices cluster (OCC sphere poles)."""
+        A = np.column_stack([2 * x, np.ones(len(x))])
+        c = np.linalg.lstsq(A, (x * x).sum(axis=1), rcond=None)[0][:3]
+        return np.linalg.norm(x - c, axis=1)
+
+    box = doc.addObject("Part::Box", "Box")
+    box.Length = box.Width = box.Height = 1.0  # the default is 10 mm
+    doc.recompute()
+    new5, r5 = frc.relax_object(box, name="Bubble_constant", volume_mode="constant", max_length=0.15, tol=1e-10,
+                                max_iter=20_000)
+    g5 = r5.info["volume_goal"]
+    p5, f5 = frc.mesh_to_arrays(new5)
+    R5 = (3 * g5.volume_target / (4 * np.pi)) ** (1 / 3)
+    rad5 = sphere_fit(p5)
+    print(f"box -> bubble (constant volume): {len(p5)} points, model {r5.info['model']}, converged {r5.converged}, "
+          f"{r5.iterations} iterations; V {g5.volume(r5.positions):.12f} (target {g5.volume_target:.12f}); "
+          f"radius error mean {abs(rad5.mean() / R5 - 1):.2e}, max {np.abs(rad5 / R5 - 1).max():.2e}; "
+          f"pressure {g5.pressure:.5f} vs 2 sigma / R {2 / R5:.5f}")
+    assert r5.converged and r5.info["model"] == "membrane"
+    assert abs(g5.volume(r5.positions) / g5.volume_target - 1) < 1e-12
+    assert np.abs(rad5 / R5 - 1).max() < 1.5e-2 and abs(g5.pressure * R5 / 2 - 1) < 1e-2
+    out["bubble_constant"] = {"points": len(p5), "radius_err": float(np.abs(rad5 / R5 - 1).max()),
+                              "pressure_err": float(abs(g5.pressure * R5 / 2 - 1))}
+
+    step("5b gas bubble")
+    sph = doc.addObject("Part::Sphere", "Sphere")
+    sph.Radius = 1.0
+    doc.recompute()
+    V0 = 4 / 3 * np.pi
+    new6, r6 = frc.relax_object(sph, name="Bubble_gas", volume_mode="gas", gas_pressure=1.0, volume=V0,
+                                max_length=0.15, tol=1e-10, max_iter=20_000)
+    g6 = r6.info["volume_goal"]
+    p6, _ = frc.mesh_to_arrays(new6)
+    R6 = np.sqrt(3 * 1.0 * V0 / (8 * np.pi))
+    rad6 = sphere_fit(p6)
+    print(f"sphere -> gas law bubble: {len(p6)} points, converged {r6.converged}, {r6.iterations} iterations; "
+          f"mean radius {rad6.mean():.5f} vs analytic {R6:.5f} (error {abs(rad6.mean() / R6 - 1):.2e}); "
+          f"max {np.abs(rad6 / R6 - 1).max():.2e}; gas pressure {g6.pressure:.5f}, 2 sigma / R {2 / rad6.mean():.5f}")
+    assert r6.converged and abs(rad6.mean() / R6 - 1) < 3e-2
+    out["bubble_gas"] = {"points": len(p6), "radius_err": float(abs(rad6.mean() / R6 - 1))}
+
+    step("6 cables")
+    # 6. Open mesh, four corners anchored, cables of tension 2 on the free edges:
+    #    each side becomes an arc of radius T / sigma = 2 through its corners.
+    n6 = 17
+    sq, _ = fr.grid(n6, n6, size=(2.0, 2.0), origin=(-1.0, -1.0, 0.0))
+    fsq = fr.mesh.grid_faces(n6, n6)
+    film = doc.addObject("Mesh::Feature", "FreeEdgeFilm")
+    film.Mesh = frc.arrays_to_mesh(sq, fsq)
+    cs = [0, n6 - 1, n6 * (n6 - 1), n6 * n6 - 1]
+    new7, r7 = frc.relax_object(film, anchors=cs, cable_tension=2.0, tol=1e-10, max_iter=20_000)
+    p7, _ = frc.mesh_to_arrays(new7)
+    dev7 = float(np.abs(np.linalg.norm(p7[:n6, :2] - np.array([0.0, -1.0 - np.sqrt(3.0)]), axis=1) - 2.0).max())
+    print(f"free edge film with cables: model {r7.info['model']}, converged {r7.converged}, {r7.iterations} "
+          f"iterations; edge vs arc R = T / sigma = 2: max distance {dev7:.2e} (sag {p7[n6 // 2, 1] + 1:.4f})")
+    assert r7.converged and r7.info["model"] == "membrane" and dev7 < 5e-4
+    out["cable_arc_dev"] = dev7
+
+    step("writing json")
     with open(os.environ.get("FORMRELAX_OUT", os.path.expanduser("~/formrelax_fc_out.json")), "w") as fh:
         json.dump(out, fh)
     print("FORMRELAX_FREECAD_OK")

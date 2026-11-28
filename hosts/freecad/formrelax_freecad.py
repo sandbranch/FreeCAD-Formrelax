@@ -3,10 +3,10 @@
 Reads a FreeCAD mesh (a ``Mesh::Feature`` or a ``Mesh.Mesh``) or a Part
 shape (tessellated) into plain arrays, builds a FormRelax
 :class:`~formrelax.core.ParticleSystem` from it (a triangle based
-``MembraneGoal`` when the whole boundary is held, otherwise each unique
-mesh edge a ``LengthGoal``; boundary or chosen vertices anchored,
-optional pressure),
-relaxes it and writes the result back as a new ``Mesh::Feature``.
+``MembraneGoal`` when the whole boundary is held, the free edges get
+cables, or a closed mesh gets a volume; otherwise each unique mesh edge a
+``LengthGoal``; boundary or chosen vertices anchored, optional pressure,
+gas law or constant volume, edge cables), relaxes it and writes the result back as a new ``Mesh::Feature``.
 
 This file lives outside the ``formrelax`` package on purpose: FormRelax
 itself never imports FreeCAD. This adapter puts the repository root on
@@ -122,6 +122,14 @@ def build_system(
     extra_goals=(),
     edge_model=None,
     tangential=1.0,
+    volume_mode=None,
+    volume=None,
+    gas_pressure=None,
+    gamma=1.0,
+    ambient=0.0,
+    cable_tension=None,
+    cable_stiffness=None,
+    cable_rest_factor=1.0,
 ):
     """Make a ParticleSystem from a triangle mesh.
 
@@ -147,9 +155,10 @@ def build_system(
         on the triangulation).
         ``"spring"``: linear springs with rest length ``rest_factor`` times
         the starting edge length (``rest_factor < 1`` prestresses).
-        ``"auto"`` (default): ``"membrane"`` if the mesh has a boundary and
-        every boundary vertex is held (anchored, or on an exact sliding
-        support from ``extra_goals``), else ``"force_density"``.
+        ``"auto"`` (default): ``"membrane"`` if every boundary vertex is
+        held (anchored, or on an exact sliding support from
+        ``extra_goals``), or the free edges get cables, or the mesh is
+        closed and ``volume_mode`` is set; else ``"force_density"``.
     stiffness : float
         Surface tension (membrane), force density or spring stiffness.
     pressure : float, optional
@@ -162,12 +171,34 @@ def build_system(
     tangential : float
         Membrane only: strength of the tangential mesh control (see
         :class:`~formrelax.goals.MembraneGoal`).
+    volume_mode : ``None``, ``"gas"`` or ``"constant"``
+        Adds a :class:`~formrelax.goals.VolumeGoal` on all faces (meant
+        for closed meshes, a bubble or a cushion; an open mesh measures
+        the volume of the cones to the origin). A closed mesh wound
+        inwards is flipped first (``info["flipped"]``).
+        ``"gas"``: pressure ``gas_pressure * (V0 / V) ** gamma - ambient``;
+        ``"constant"``: the volume is held exactly (the holding pressure
+        is ``goal.pressure`` after relaxing).
+    volume : float, optional
+        ``V0`` (gas) or the held volume (constant); default: the starting
+        volume.
+    gas_pressure, gamma, ambient : float
+        Gas law parameters (``gas_pressure`` is required for ``"gas"``).
+    cable_tension : float, optional
+        Cables of this constant tension along every free mesh edge
+        (:func:`~formrelax.goals.edge_cables`). With a soap film membrane
+        each edge between two anchors becomes an arc of radius
+        ``cable_tension / stiffness``.
+    cable_stiffness, cable_rest_factor : float, optional
+        Elastic tension only edge cables instead (stiffness per edge, rest
+        length ``cable_rest_factor`` times the starting edge length).
 
     Returns
     -------
     system, info
-        ``info`` has ``edges``, ``anchor_indices``, ``anchor_targets`` and
-        ``model`` (the model actually used).
+        ``info`` has ``edges``, ``anchor_indices``, ``anchor_targets``,
+        ``model`` (the model actually used), ``faces`` (possibly flipped),
+        ``flipped``, ``volume_goal`` and ``cables`` (the goals, or None).
     """
     points = np.asarray(points, dtype=float).reshape(-1, 3)
     faces = np.asarray(faces, dtype=np.intp).reshape(-1, 3)
@@ -177,6 +208,16 @@ def build_system(
         raise ValueError(f"model must be one of {MODELS}")
     edges = fr.mesh.edges_from_faces(faces)
     extra_goals = list(extra_goals)
+    bnd = fr.mesh.boundary_vertices(faces)
+    if volume_mode not in (None, "gas", "constant"):
+        raise ValueError("volume_mode must be None, 'gas' or 'constant'")
+    if cable_tension is not None and cable_stiffness is not None:
+        raise ValueError("give cable_tension or cable_stiffness, not both")
+    want_cables = cable_tension is not None or cable_stiffness is not None
+    flipped = False
+    if volume_mode is not None and not len(bnd) and fr.PressureGoal(faces).volume(points) < 0.0:
+        faces = faces[:, [0, 2, 1]].copy()
+        flipped = True
 
     idx = np.zeros(0, dtype=np.intp)
     if isinstance(anchors, str):
@@ -201,8 +242,11 @@ def build_system(
             for hook in (g.hard_fixed(), g.hard_projection()):
                 if hook is not None:
                     held.update(np.asarray(hook[0]).tolist())
-        bnd = fr.mesh.boundary_vertices(faces)
-        model = "membrane" if len(bnd) and set(bnd.tolist()) <= held else "force_density"
+        if len(bnd):
+            ok = want_cables or set(bnd.tolist()) <= held
+        else:
+            ok = volume_mode is not None
+        model = "membrane" if ok else "force_density"
 
     system = fr.ParticleSystem(points)
     if model == "membrane":
@@ -216,17 +260,34 @@ def build_system(
         system.add(fr.AnchorGoal(idx, targets))
     if pressure is not None:
         system.add(fr.PressureGoal(faces, pressure))
+    vgoal = None
+    if volume_mode == "gas":
+        if gas_pressure is None:
+            raise ValueError("volume_mode='gas' needs gas_pressure")
+        vgoal = fr.VolumeGoal(faces, "gas", volume=volume, pressure=gas_pressure, gamma=gamma, ambient=ambient)
+    elif volume_mode == "constant":
+        vgoal = fr.VolumeGoal(faces, "constant", volume=volume)
+    if vgoal is not None:
+        system.add(vgoal)
+    cables = None
+    if want_cables:
+        if not len(bnd):
+            raise ValueError("edge cables need a mesh with free edges")
+        cables = fr.edge_cables(faces, tension=cable_tension, stiffness=cable_stiffness, points=points,
+                                rest_factor=cable_rest_factor, exclude=idx)
+        system.add(cables)
     system.add(*extra_goals)
-    return system, {"edges": edges, "anchor_indices": idx, "anchor_targets": targets, "model": model}
+    return system, {"edges": edges, "anchor_indices": idx, "anchor_targets": targets, "model": model,
+                    "faces": faces, "flipped": flipped, "volume_goal": vgoal, "cables": cables}
 
 
 def relax_arrays(points, faces, tol=1e-9, max_iter=100_000, **build_kwargs):
     """Build and relax; returns ``(relaxed_points, result, info)``."""
     system, info = build_system(points, faces, **build_kwargs)
-    if not len(info["anchor_indices"]) and not any(
+    if not len(info["anchor_indices"]) and info["volume_goal"] is None and not any(
         g.hard_fixed() or g.hard_projection() for g in system.goals
     ):
-        # Without supports a force density net or a soap film collapses to a point.
+        # Without supports (or a volume) a force density net or a soap film collapses to a point.
         if info["model"] in ("force_density", "membrane"):
             raise ValueError(f"nothing is anchored; a {info['model']} model would collapse")
     result = fr.relax(system, tol=tol, max_iter=max_iter)
@@ -249,7 +310,10 @@ def relax_object(obj, name=None, doc=None, tol=1e-9, max_iter=100_000, use_shape
     :func:`shape_to_arrays`). Keyword
     arguments go to :func:`build_system` (``anchors``, ``anchor_points``,
     ``model``, ``stiffness``, ``rest_factor``, ``pressure``,
-    ``extra_goals``, ``tangential``).
+    ``extra_goals``, ``tangential``, ``volume_mode`` and the gas law
+    parameters, ``cable_tension`` / ``cable_stiffness``). The returned
+    result carries ``result.info`` (see :func:`build_system`; for a volume,
+    ``result.info["volume_goal"].pressure`` is the final net pressure).
     """
     if use_shape or not hasattr(obj, "Mesh"):
         if max_length == "auto":
@@ -257,10 +321,11 @@ def relax_object(obj, name=None, doc=None, tol=1e-9, max_iter=100_000, use_shape
         points, faces = shape_to_arrays(obj.Shape, tolerance=tessellation, max_length=max_length)
     else:
         points, faces = mesh_to_arrays(obj.Mesh)
-    relaxed, result, _ = relax_arrays(points, faces, tol=tol, max_iter=max_iter, **build_kwargs)
+    relaxed, result, info = relax_arrays(points, faces, tol=tol, max_iter=max_iter, **build_kwargs)
+    result.info = info
     doc = doc or obj.Document
     new = doc.addObject("Mesh::Feature", name or (obj.Name + "_relaxed"))
-    new.Mesh = arrays_to_mesh(relaxed, faces)
+    new.Mesh = arrays_to_mesh(relaxed, info["faces"])
     new.Label = (obj.Label + " relaxed") if name is None else name
     doc.recompute()
     return new, result

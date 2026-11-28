@@ -56,6 +56,10 @@ def _broadcast(value, n: int) -> np.ndarray:
 class Goal:
     """Base class. Subclasses implement :meth:`accumulate` and serialisation."""
 
+    #: True for goals that tie particles to fixed space (anchors), so the
+    #: solver knows the system is held and keeps its rigid body modes.
+    supports = False
+
     def bind(self, system) -> None:
         """Called once by the solver before iterating. Default: nothing."""
 
@@ -72,6 +76,22 @@ class Goal:
         the residual force and velocity (the support reaction).
         """
         return None
+
+    def constraint(self, x: np.ndarray):
+        """Exact scalar equality constraints ``c(x) = 0``, or None.
+
+        Return ``(c, G)`` with ``c`` shape (k,) and ``G = dc/dx`` shape
+        (k, N, 3). The solver keeps the free particles on ``c = 0`` (Newton
+        steps along ``G`` after every move) and removes the part of every
+        residual and velocity along ``G``; the removed force is
+        ``sum lambda_k G_k``, reported back through
+        :meth:`constraint_reaction`. Scale ``c`` to order one (the solver
+        stops correcting at ``|c| < 1e-13``).
+        """
+        return None
+
+    def constraint_reaction(self, x: np.ndarray, multipliers: np.ndarray, stiffness: np.ndarray) -> None:
+        """Receive the multipliers of :meth:`constraint` and add the reaction's stiffness bound."""
 
     def accumulate(self, x: np.ndarray, force: np.ndarray, stiffness: np.ndarray) -> None:
         raise NotImplementedError
