@@ -153,4 +153,68 @@ Build-order steps 1 and 2 done, tested, committed locally (not pushed).
   iterations (about 2 s); 100 links at 1e5 took 232k (about 20 s).
   Options if this matters: an inextensibility projection, or an implicit
   or Newton step for stiff cases.
-- Next: step 3, `PressureGoal`.
+- (Step 3 and 4 follow below.)
+
+### Steps 3 and 4 (2026-11-28)
+
+Done, tested, committed locally (not pushed). 37 pytest tests, about 6 s.
+
+- `PressureGoal(faces, pressure)` (`formrelax/goals/pressure.py`):
+  `p * area * n / 3` per vertex, vectorised. Reports `|p|/6 * perimeter`
+  per triangle vertex as stiffness: that is the row sum of the 3x3
+  Jacobian block norms of the pressure force, so the Gershgorin mass
+  bound stays valid (a test checks this against a finite difference
+  Jacobian). Force equals `-grad(-p V)` (finite difference test). The
+  pressure stiffness is indefinite; a linear-spring balloon has a real
+  limit pressure, beyond which DR correctly does not converge.
+- `SlidingAnchorGoal(indices, "line"|"plane", vectors, origins, strength)`
+  (`formrelax/goals/sliding.py`). Exact mode is a new solver hook,
+  `Goal.hard_projection()`: the solver projects start positions onto the
+  constraint and projects every residual and velocity update, so nodes
+  stay on it to 1e-16. One exact sliding constraint per particle.
+- `formrelax/mesh.py`: edges, boundary, grid faces, nearest vertex,
+  duplicate welding (host-free, used by adapters).
+- Measured against ground truth:
+  - regular icosahedron of springs inflated: edge length vs closed form
+    `30 k (a - L0) = p 5/4 (3 + sqrt 5) a^2` within 4e-13 (p = 0.1, 0.5)
+    and 2e-12 at p = 1.05, just below the limit pressure 1.088.
+  - geodesic sphere (642 vertices): discrete Laplace law
+    `sum t l = 3 p V` holds to 3e-10; radius vs continuum `p = 2T/R`
+    with lattice tension `T = sqrt(3) q`: mean 2.2e-4, worst node 9e-3
+    (the geodesic triangles are uneven, so a uniform force density net is
+    not perfectly isotropic; mean error 1.2e-2, 2.6e-3, 2.2e-4 for 42,
+    162, 642 vertices).
+  - square membrane, fixed edge, small pressure, vs the Poisson series
+    (centre `0.0737 p a^2 / T`): 7.8e-3 at 11x11, 2.0e-3 at 21x21
+    (O(h^2), ratio 3.96); vs the discrete linear solve 1.8e-6 (the
+    geometric nonlinearity).
+  - half balloon with the cut on a sliding symmetry plane (in-plane
+    members at half stiffness) vs the full balloon: 5e-11.
+  - net with edge nodes sliding along straight edges vs an exact
+    constrained force density solve: 1.3e-12.
+- FreeCAD adapter, `hosts/freecad/formrelax_freecad.py` (outside the
+  package; puts the repo root on `sys.path`; imports FreeCAD only inside
+  the functions that touch FreeCAD objects, so its array part is pytest
+  tested in plain Python). `relax_object(obj, anchors="boundary" | None |
+  indices, anchor_points=..., edge_model="force_density" | "spring",
+  stiffness, rest_factor, pressure, extra_goals)`, Part faces via
+  `face.tessellate` plus welding. `FormRelax.FCMacro`: selection driven
+  (a mesh plus optional Draft points as lifted anchors).
+- FreeCAD verification (`hosts/freecad/run_freecad_tests.sh`, flatpak
+  FreeCAD 1.1.4, Python 3.13.16, numpy 2.4.4; memory capped, one run at
+  a time): flat 11x11 grid with two corners raised 0.5, corner anchors:
+  converged in 255 iterations, centre quadric Hessian det -7.85 (a
+  saddle); read back from the Mesh::Feature vs direct formrelax 3e-8
+  (FreeCAD stores mesh points as 32-bit floats); FreeCAD numpy 2.4.4 vs
+  native numpy 2.3.5 bit identical (0.0). Pillow (pressure) and a Part
+  ruled-surface hypar face (499 points) also relax; the force density net
+  on the irregular tessellation sits up to 0.024 (h = 0.5) off the exact
+  hypar. Offscreen GUI run of the macro (a mesh plus four Draft points selected)
+  works (run via exec with `__file__` set, not through the Macro menu).
+- Notes and open points:
+  - `force_density` on a mesh uses every edge, diagonals too, so the
+    effective membrane tension depends on the triangulation (the pillow
+    in the FreeCAD test deflects about half the quad-only value). A
+    cotangent or area-based membrane goal would make it mesh independent.
+  - No constant-volume or gas-law pressure yet (pressure is constant).
+  - Next: step 5 (Blender, optional) or a membrane (CST) goal.
