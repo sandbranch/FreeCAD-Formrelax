@@ -39,6 +39,9 @@ Algorithm (per iteration, everything vectorised over particles)
    ``i`` are below ``2 S_i``, and the leapfrog stability limit
    ``dt <= sqrt(2 m / lambda_max)`` holds for ``mass_factor >= 1``.
 3. Leapfrog: ``v += dt * R / m``; ``x += dt * v`` (free particles only).
+   Exactly fixed particles get zero force and velocity; particles on a
+   sliding line or plane keep only the components along it, so they never
+   leave it (the discarded component is the support reaction).
 4. If the new velocities carry less kinetic energy than the previous
    ones: kinetic-damping reset. Move back to Barnes' estimated peak
    (with our step indexing this is the midpoint of the last move,
@@ -60,7 +63,7 @@ class Result:
     positions: np.ndarray
     converged: bool
     iterations: int
-    residual: float  #: max residual force magnitude over free particles
+    residual: float  #: max residual force magnitude over free particles (allowed directions only for sliding ones)
     resets: int  #: number of kinetic-damping resets
     history: list = field(default_factory=list)  #: residual per iteration if requested
 
@@ -123,7 +126,32 @@ def relax(
             idx, targets = hf
             fixed[idx] = True
             x[idx] = targets
+    # Sliding (line/plane) constraints: put the particles on them now, then
+    # keep only the allowed part of every force and velocity update.
+    slide_idx, slide_P = [], []
+    for g in goals:
+        hp = g.hard_projection()
+        if hp is None:
+            continue
+        idx, origins, P = hp
+        keep = ~fixed[idx]
+        idx, origins, P = idx[keep], origins[keep], P[keep]
+        x[idx] = origins + np.einsum("kij,kj->ki", P, x[idx] - origins)
+        slide_idx.append(idx)
+        slide_P.append(P)
+    if slide_idx:
+        slide_idx = np.concatenate(slide_idx)
+        slide_P = np.concatenate(slide_P)
+        if len(np.unique(slide_idx)) != len(slide_idx):
+            raise ValueError("a particle has more than one exact sliding constraint")
     free = ~fixed
+
+    def constrain(a):
+        """Zero fixed rows and project sliding rows onto their allowed directions (in place)."""
+        a[fixed] = 0.0
+        if len(slide_idx):
+            a[slide_idx] = np.einsum("kij,kj->ki", slide_P, a[slide_idx])
+        return a
 
     v = np.zeros((n, 3))
     ke_prev = 0.0
@@ -139,7 +167,7 @@ def relax(
         return mass_factor * dt * dt * s
 
     R, S = _evaluate(goals, x, n)
-    R[fixed] = 0.0
+    constrain(R)
     m = masses(S)
     # First step is a half step (leapfrog start from rest).
     v[free] = 0.5 * dt * R[free] / m[free, None]
@@ -151,10 +179,10 @@ def relax(
         it += 1
         x[free] += dt * v[free]
         R_new, S = _evaluate(goals, x, n)
-        R_new[fixed] = 0.0
+        constrain(R_new)
         m = masses(S)
         v_new = v + dt * R_new / m[:, None]
-        v_new[fixed] = 0.0
+        constrain(v_new)
         ke = 0.5 * float(np.sum(m * np.sum(v_new * v_new, axis=1)))
 
         if ke < ke_prev:
@@ -163,7 +191,7 @@ def relax(
             # with x(t+2) not yet taken, reduces exactly to x(t+1) - 0.5 dt v(t+1/2).
             x[free] -= 0.5 * dt * v[free]
             R, S = _evaluate(goals, x, n)
-            R[fixed] = 0.0
+            constrain(R)
             m = masses(S)
             v = np.zeros((n, 3))
             v[free] = 0.5 * dt * R[free] / m[free, None]

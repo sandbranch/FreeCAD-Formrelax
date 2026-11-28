@@ -63,6 +63,16 @@ class Goal:
         """Return ``(indices, targets)`` the solver must hold exactly, or None."""
         return None
 
+    def hard_projection(self):
+        """Return ``(indices, origins, P)`` for particles confined to affine subspaces, or None.
+
+        ``P`` has shape (k, 3, 3): for each listed particle, the orthogonal
+        projector onto the directions it may move in. The solver keeps
+        ``x = origin + P (x - origin)`` and removes the forbidden part of
+        the residual force and velocity (the support reaction).
+        """
+        return None
+
     def accumulate(self, x: np.ndarray, force: np.ndarray, stiffness: np.ndarray) -> None:
         raise NotImplementedError
 
