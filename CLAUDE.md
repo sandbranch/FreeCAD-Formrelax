@@ -704,3 +704,45 @@ pip installable, not published anywhere.
   Requires-Python >=3.10), sdist 55 files; both PASSED. The wheel
   installed into a fresh venv imports from site-packages, reports 0.5.0
   and relaxes; the unpacked sdist's test suite against it: 83 passed.
+
+### Build step 6: task panel with live preview (2026-11-29)
+
+Decision: yes, a task panel is warranted now, a full workbench not yet.
+Form finding is tuning (tension, pressure, cable tension, volume) and
+looking; the macro made that an edit-constants-and-rerun loop. With
+Newton steps a typical mesh relaxes in well under a second, so live
+updates are practical. A workbench (toolbar, icons, Addon Manager
+listing) can wait for outside users.
+
+- `hosts/freecad/formrelax_panel.py` + `FormRelaxPanel.FCMacro`: select a
+  mesh or Part object (plus optional point objects, as in the macro), run
+  the macro. Panel: model combo, tension (spin box + log slider
+  0.001..1000), pressure (spin box + slider +-1), edge cable tension,
+  volume none/constant/gas, gas pressure, Live checkbox (a 300 ms
+  single-shot timer relaxes again after a change, starting from the
+  last result except for the spring model, whose rest lengths come from
+  the start), Relax button, status line (live "relaxing: N iterations,
+  residual r" from the solver callback, at most every 0.1 s, then the
+  final model, iterations, Newton steps, residual, pressure). The
+  preview is a `Mesh::Feature` `<name>_relaxed` labelled "preview"; OK
+  relabels it "<name> relaxed", Cancel deletes it.
+- `hosts/freecad/tests/fc_gui_panel.py`, now part of
+  `run_freecad_tests.sh` (all checks passed) and of CI: real widgets
+  under Xvfb (flatpak 1.1.4 locally, and the 1.1.4 AppImage with
+  `QT_QPA_PLATFORM=xcb` under `xvfb-run`, which is what CI runs):
+  - Relax with pressure 0.2 typed into the spin box (slider follows):
+    membrane, 4 Newton steps, preview vs formrelax directly 3.2e-8,
+    centre 0.01469 vs Poisson 0.01473.
+  - Live: tension slider moved to 1.9953; the timer relaxed again (3
+    preview updates), centre 0.01469 -> 0.00736 (half, as it should be),
+    vs direct 3.0e-8.
+  - Progress: with DR forced (240 iterations) the status line showed a
+    new iteration count on every refresh.
+  - OK keeps "Flat relaxed" and closes; Cancel removes its preview.
+  - Window grab checked by eye: the panel renders as described.
+- Found: under Qt's offscreen platform, `FreeCADGui.updateGui()` and
+  `QCoreApplication.processEvents()` both hang while a startup script
+  runs (the macro test never calls them, so it is fine offscreen). Hence
+  Xvfb for the panel test, also in CI (`apt-get install xvfb
+  libxcb-cursor0 libegl1 libopengl0 libgl1`; those runner packages are
+  the one CI part not verifiable here).

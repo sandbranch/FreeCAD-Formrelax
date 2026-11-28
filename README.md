@@ -214,12 +214,20 @@ new_obj, result = frc.relax_object(obj, anchors=corner_ids,   # free edges on ca
     cable_tension=2.0)
 ```
 
-`hosts/freecad/FormRelax.FCMacro` does the same from the GUI: select a
+`hosts/freecad/FormRelaxPanel.FCMacro` opens a task panel for the
+selected mesh: model, tension and pressure (spin boxes with sliders),
+edge cable tension, volume, a Relax button with a live iteration count,
+and a Live mode that relaxes again whenever a value changes; the
+preview mesh updates while it iterates. OK keeps the result, Cancel
+removes it.
+
+`hosts/freecad/FormRelax.FCMacro` does a one-shot relax from the GUI: select a
 mesh (or Part object), optionally plus some Draft points to pull the
 nearest mesh vertices to, and run it. Settings are at the top of the
 macro (`VOLUME_MODE`, `GAS_PRESSURE` for closed meshes; `CABLE_TENSION`
 or `CABLE_STIFFNESS` for free edges). `hosts/freecad/run_freecad_tests.sh` runs the headless FreeCAD
-check (flatpak `org.freecad.FreeCAD`).
+check, the macro and the task panel (flatpak `org.freecad.FreeCAD`, the
+panel under Xvfb).
 
 ## Blender
 

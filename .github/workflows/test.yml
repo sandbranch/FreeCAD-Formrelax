@@ -121,3 +121,18 @@ jobs:
           test -f fc_out/gui.log || { echo "::error::GUI check wrote no log"; exit 1; }
           cat fc_out/gui.log
           grep -q "FORMRELAX_GUI_OK" fc_out/gui.log || { echo "::error::GUI macro check failed"; exit 1; }
+
+      - name: Task panel check (Xvfb)
+        run: |
+          # Qt's offscreen platform hangs in processEvents while a startup
+          # script runs, so this one needs a real (virtual) X server.
+          sudo apt-get update -q
+          sudo apt-get install -y -q xvfb libxcb-cursor0 libegl1 libopengl0 libgl1
+          export FORMRELAX_OUT="$PWD/fc_out/out.json"
+          rm -f fc_out/panel.log
+          QT_QPA_PLATFORM=xcb timeout 300 xvfb-run -a -s "-screen 0 1600x1200x24" \
+            ./squashfs-root/usr/bin/freecad hosts/freecad/tests/fc_gui_panel.py > panel_stdout.log 2>&1 || true
+          cat panel_stdout.log
+          test -f fc_out/panel.log || { echo "::error::panel check wrote no log"; exit 1; }
+          cat fc_out/panel.log
+          grep -q "FORMRELAX_PANEL_OK" fc_out/panel.log || { echo "::error::task panel check failed"; exit 1; }

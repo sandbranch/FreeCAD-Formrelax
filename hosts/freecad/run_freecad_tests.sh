@@ -25,4 +25,13 @@ QT_QPA_PLATFORM=offscreen timeout 300 systemd-run --user --scope -q -p MemoryMax
     org.freecad.FreeCAD "$here/tests/fc_gui_macro.py" >/dev/null 2>&1 || true
 cat "$out_dir/gui.log" 2>/dev/null || true
 grep -q FORMRELAX_GUI_OK "$out_dir/gui.log" 2>/dev/null || { echo "GUI macro test FAILED"; exit 1; }
+# Task panel under Xvfb (real widgets; Qt offscreen hangs in processEvents here).
+rm -f "$out_dir/panel.log"
+timeout 300 systemd-run --user --scope -q -p MemoryMax=2G -p MemorySwapMax=0 \
+    xvfb-run -a -s "-screen 0 1600x1200x24" \
+    flatpak run --socket=x11 --env=QT_QPA_PLATFORM=xcb --env=FORMRELAX_OUT="$out" \
+    --filesystem="$repo" --filesystem="$out_dir" \
+    org.freecad.FreeCAD "$here/tests/fc_gui_panel.py" >/dev/null 2>&1 || true
+cat "$out_dir/panel.log" 2>/dev/null || true
+grep -q FORMRELAX_PANEL_OK "$out_dir/panel.log" 2>/dev/null || { echo "Task panel test FAILED"; exit 1; }
 echo "ALL FREECAD CHECKS PASSED"

@@ -1,0 +1,15 @@
+# FormRelax task panel: relax the selected mesh (or Part object) with live
+# preview. Select one mesh, optionally plus point objects to pull the
+# nearest vertices to, then run this macro. See formrelax_panel.py.
+
+import os
+import sys
+
+FORMRELAX_DIR = ""  # folder holding formrelax_panel.py; empty = next to this macro
+
+here = FORMRELAX_DIR or (os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else "")
+if here and here not in sys.path:
+    sys.path.insert(0, here)
+import formrelax_panel  # noqa: E402
+
+formrelax_panel.show_panel()
