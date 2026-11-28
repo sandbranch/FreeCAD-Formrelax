@@ -1,15 +1,30 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77"]  # SPDX license expression (PEP 639)
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "formrelax"
-version = "0.5.0"
-description = "CAD-independent form finding by dynamic relaxation (pure Python + NumPy)"
+dynamic = ["version"]  # formrelax.__version__
+description = "CAD-independent form finding by dynamic relaxation and Newton steps (pure Python + NumPy)"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 license = "LGPL-2.1-or-later"
+license-files = ["LICENSE"]
+authors = [{ name = "sandbranch" }]
+keywords = ["form finding", "dynamic relaxation", "tensile structures", "membranes", "minimal surfaces",
+            "FreeCAD", "Blender"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Intended Audience :: Manufacturing",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering",
+    "Topic :: Multimedia :: Graphics :: 3D Modeling",
+]
 dependencies = ["numpy"]
+
+[project.urls]
+Repository = "https://github.com/sandbranch/FreeCAD-Formrelax"
 
 [project.optional-dependencies]
 fast = ["scipy"]
@@ -17,6 +32,9 @@ test = ["pytest", "scipy"]
 
 [tool.setuptools]
 packages = ["formrelax", "formrelax.goals"]
+
+[tool.setuptools.dynamic]
+version = { attr = "formrelax.__version__" }
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

@@ -683,3 +683,24 @@ docstring and README say so now. Possible follow-up, not built: a
 stability check after Newton converges (the largest real part of the
 Jacobian's eigenvalues, scipy `eigs` with shift-invert), continuing with
 DR along an unstable mode when there is one.
+
+### Packaging (2026-11-28)
+
+pip installable, not published anywhere.
+
+- `pyproject.toml`: version now single sourced from
+  `formrelax.__version__` (setuptools dynamic attr, 0.5.0); SPDX
+  `license = "LGPL-2.1-or-later"` with `license-files`, which needs
+  setuptools >= 77 (PEP 639), so the build requirement says so (it said
+  >= 61, which would reject the SPDX string); `requires-python >= 3.10`
+  (what CI tests; numpy 2 needs it anyway); authors, keywords,
+  classifiers, repository URL; extras `fast` (scipy) and `test`.
+- `MANIFEST.in`: the sdist carries the tests (with the `meshpart_box`
+  fixture and conftest), `hosts/` and `bench/`; the wheel only the
+  package.
+- Checked with `python -m build` and `twine check` in a scratch venv:
+  wheel `formrelax-0.5.0-py3-none-any.whl` (62 kB, 17 package files plus
+  dist-info with LICENSE; METADATA License-Expression LGPL-2.1-or-later,
+  Requires-Python >=3.10), sdist 55 files; both PASSED. The wheel
+  installed into a fresh venv imports from site-packages, reports 0.5.0
+  and relaxes; the unpacked sdist's test suite against it: 83 passed.
