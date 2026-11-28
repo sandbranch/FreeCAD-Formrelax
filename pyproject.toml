@@ -8,6 +8,7 @@ version = "0.4.0"
 description = "CAD-independent form finding by dynamic relaxation (pure Python + NumPy)"
 readme = "README.md"
 requires-python = ">=3.9"
+license = "LGPL-2.1-or-later"
 dependencies = ["numpy"]
 
 [project.optional-dependencies]

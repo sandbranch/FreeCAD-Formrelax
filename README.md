@@ -289,3 +289,7 @@ surface.
 - COMPAS (`compas_dr`, `compas_fd`, MIT licensed) has viscous-damping DR
   and force density solvers; they were read as references. FormRelax
   does not depend on them.
+
+## Licence
+
+LGPL-2.1-or-later, matching FreeCAD. See `LICENSE`.
