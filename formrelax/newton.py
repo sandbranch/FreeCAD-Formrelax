@@ -1,0 +1,435 @@
+"""Newton steps for :func:`formrelax.relax` (``method="newton"``).
+
+Dynamic relaxation needs about ``sqrt(stiffest / softest)`` iterations,
+which is slow when a structure is much stiffer along its members than
+across them (a nearly inextensible chain: 100 links at ``EA = 1e5``
+times the weight took 232 000 iterations). A Newton step solves the
+linearised equilibrium ``R + J dx = 0`` directly, so its convergence does
+not depend on that ratio.
+
+The equilibrium found is the same as dynamic relaxation's: the solver
+still stops only when the largest residual force is below ``tol``, and
+every Newton step must lower the residual norm (backtracking line
+search), or it is rejected and dynamic relaxation carries on.
+
+Jacobian ``J = dF/dx`` (forces, so it is minus the stiffness):
+
+* goals with a :meth:`~formrelax.goals.base.Goal.jacobian` give it
+  analytically (springs, cables, anchors, volume);
+* goals with only a :meth:`~formrelax.goals.base.Goal.stencil` (which
+  particles each element couples) get central finite differences, with
+  particles grouped by a distance-2 colouring so that one force
+  evaluation per colour and coordinate gives many columns at once;
+* exact constraints add their multipliers times their Hessians.
+
+Hard anchors drop out, exact sliding particles keep only their allowed
+directions, held volumes become Lagrange multiplier rows, and a free
+floating system gets six rigid body rows (the same gauge as the dynamic
+relaxation's rigid mode removal), all in one bordered linear system.
+
+Solving: scipy's sparse LU when scipy is installed (it stays optional);
+otherwise a dense numpy solve up to ``DENSE_LIMIT`` unknowns. Larger
+problems without scipy report "no Newton step" and dynamic relaxation
+carries on alone.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+DENSE_LIMIT = 3000
+#: ``relax(method="auto")`` without scipy uses Newton steps only up to this
+#: many unknowns (dense solves grow as n^3; measured: a 642 vertex bubble,
+#: 1926 unknowns, took 3.7 s dense against 0.67 s of dynamic relaxation).
+AUTO_DENSE_LIMIT = 1000
+
+try:  # optional
+    import scipy.sparse as _sp
+    import scipy.sparse.linalg as _spla
+except Exception:  # pragma: no cover - exercised only without scipy
+    _sp = None
+    _spla = None
+
+
+def have_scipy() -> bool:
+    return _sp is not None
+
+
+def skew(v: np.ndarray) -> np.ndarray:
+    """Cross product matrices ``[v]_x`` (``[v]_x w = v x w``), shape (k, 3, 3)."""
+    k = len(v)
+    out = np.zeros((k, 3, 3))
+    out[:, 0, 1], out[:, 0, 2] = -v[:, 2], v[:, 1]
+    out[:, 1, 0], out[:, 1, 2] = v[:, 2], -v[:, 0]
+    out[:, 2, 0], out[:, 2, 1] = -v[:, 1], v[:, 0]
+    return out
+
+
+def block_coo(ri: np.ndarray, ci: np.ndarray, blocks: np.ndarray):
+    """COO triplets for 3x3 ``blocks`` at particle rows ``ri`` and columns ``ci``."""
+    a = np.arange(3)
+    rows = (3 * ri[:, None, None] + a[None, :, None]).repeat(3, axis=2)
+    cols = (3 * ci[:, None, None] + a[None, None, :]).repeat(3, axis=1)
+    return rows.reshape(-1), cols.reshape(-1), blocks.reshape(-1)
+
+
+def pair_blocks(i: np.ndarray, j: np.ndarray, B: np.ndarray):
+    """Jacobian of a two-particle element whose force on ``i`` is ``f(x_j - x_i)``: [[-B, B], [B, -B]]."""
+    return block_coo(np.concatenate([i, i, j, j]), np.concatenate([i, j, i, j]),
+                     np.concatenate([-B, B, B, -B]))
+
+
+# ---------------------------------------------------------------------------
+# finite differences with a colouring
+# ---------------------------------------------------------------------------
+
+class _FDPlan:
+    """Sparsity pattern and colouring for the goals without an analytic Jacobian."""
+
+    def __init__(self, goals, n):
+        self.goals = goals
+        pairs = []
+        for g in goals:
+            st = np.asarray(g.stencil(), dtype=np.intp)
+            if st.size == 0:
+                continue
+            st = st.reshape(len(st), -1)
+            k = st.shape[1]
+            for a in range(k):
+                for b in range(k):
+                    pairs.append(np.column_stack([st[:, a], st[:, b]]))
+        if pairs:
+            p = np.unique(np.concatenate(pairs), axis=0)
+        else:
+            p = np.zeros((0, 2), dtype=np.intp)
+        self.rows, self.cols = p[:, 0], p[:, 1]  # force on rows depends on cols
+        # adjacency (symmetric for every stencil above)
+        order = np.argsort(self.cols, kind="stable")
+        cs, rs = self.cols[order], self.rows[order]
+        indptr = np.searchsorted(cs, np.arange(n + 1))
+        colour = -np.ones(n, dtype=np.intp)
+        involved = np.unique(cs)
+        nbr = [rs[indptr[v]:indptr[v + 1]] for v in range(n)]
+        for v in involved:
+            first = nbr[v]
+            second = np.concatenate([nbr[u] for u in first]) if len(first) else first
+            used = colour[second]
+            used = set(used[used >= 0].tolist())
+            c = 0
+            while c in used:
+                c += 1
+            colour[v] = c
+        self.colour = colour
+        self.ncolours = int(colour.max()) + 1 if len(involved) else 0
+        self.by_colour = [np.nonzero(colour == c)[0] for c in range(self.ncolours)]
+        self.pair_colour = colour[self.cols]
+
+    def forces(self, x):
+        f = np.zeros_like(x)
+        s = np.zeros(len(x))
+        for g in self.goals:
+            g.accumulate(x, f, s)
+        return f
+
+    def coo(self, x, h):
+        rows, cols, vals = [], [], []
+        for c in range(self.ncolours):
+            verts = self.by_colour[c]
+            sel = self.pair_colour == c
+            pr, pc = self.rows[sel], self.cols[sel]
+            for d in range(3):
+                xp = x.copy()
+                xp[verts, d] += h
+                xm = x.copy()
+                xm[verts, d] -= h
+                df = (self.forces(xp) - self.forces(xm)) / (2.0 * h)
+                for e in range(3):
+                    rows.append(3 * pr + e)
+                    cols.append(3 * pc + d)
+                    vals.append(df[pr, e])
+        if not rows:
+            return np.zeros(0, np.intp), np.zeros(0, np.intp), np.zeros(0)
+        return np.concatenate(rows), np.concatenate(cols), np.concatenate(vals)
+
+
+class NewtonSolver:
+    """Builds and solves the bordered Newton system for one :func:`relax` call."""
+
+    def __init__(self, goals, n, x, fixed, slide_idx, slide_P, con_goals, linear_solver="auto"):
+        self.n = n
+        self.goals = goals
+        self.con_goals = con_goals
+        analytic, fd = [], []
+        self.available = True
+        for g in goals:
+            if type(g).jacobian is not _base_jacobian:
+                analytic.append(g)
+            elif g.stencil() is not None:
+                fd.append(g)
+            else:
+                self.available = False
+                self.reason = f"{type(g).__name__} has neither jacobian() nor stencil()"
+        self.analytic = analytic
+        self.fd = _FDPlan(fd, n) if fd else None
+        span = float(np.ptp(x, axis=0).max()) if n else 1.0
+        self.h = 6e-6 * (span if span > 0.0 else 1.0)
+        self.linear_solver = linear_solver
+        if linear_solver not in ("auto", "scipy", "dense"):
+            raise ValueError("linear_solver must be 'auto', 'scipy' or 'dense'")
+        if linear_solver == "scipy" and _sp is None:
+            raise ImportError("linear_solver='scipy' needs scipy")
+
+        # Degrees of freedom: 3 per free particle, the allowed directions of a
+        # sliding one, none for a fixed one. T maps reduced to full (3N, ndof).
+        trow, tcol, tval = [], [], []
+        k = 0
+        sliding = np.zeros(n, dtype=bool)
+        if len(slide_idx):
+            sliding[slide_idx] = True
+        free = np.nonzero(~fixed & ~sliding)[0]
+        nf = len(free)
+        trow.append((3 * free[:, None] + np.arange(3)).reshape(-1))
+        tcol.append(np.arange(3 * nf))
+        tval.append(np.ones(3 * nf))
+        k = 3 * nf
+        for p, P in zip(slide_idx, slide_P) if len(slide_idx) else []:
+            w, V = np.linalg.eigh(P)
+            basis = V[:, w > 0.5]
+            for b in basis.T:
+                trow.append(3 * p + np.arange(3))
+                tcol.append(np.full(3, k))
+                tval.append(b)
+                k += 1
+        self.ndof = k
+        self.fixed_idx = np.nonzero(fixed)[0]
+        self.slide_idx = np.asarray(slide_idx, dtype=np.intp) if len(slide_idx) else np.zeros(0, np.intp)
+        self.slide_P = slide_P if len(slide_idx) else np.zeros((0, 3, 3))
+        # Goals that hold particles with springs (soft anchors) make every
+        # rigid motion stiff, so no gauge is needed (or allowed).
+        self.soft_support = any(getattr(g, "supports", False) and getattr(g, "strength", None) is not None
+                                for g in goals)
+        self.T = (np.concatenate(trow), np.concatenate(tcol), np.concatenate(tval))
+        if not _have_any(self.T):
+            self.available = False
+            self.reason = "nothing can move"
+        size = self.ndof + 6 + 4 * len(con_goals)
+        if self.available and _sp is None and size > DENSE_LIMIT:
+            self.available = False
+            self.reason = f"{self.ndof} unknowns without scipy (dense limit {DENSE_LIMIT})"
+        if not hasattr(self, "reason"):
+            self.reason = ""
+
+    # -- Jacobian -------------------------------------------------------------
+
+    def jacobian(self, x, multipliers):
+        rows, cols, vals, low = [], [], [], []
+        for g in self.analytic:
+            out = g.jacobian(x)
+            if out is None:
+                continue
+            r, c, v = out[:3]
+            rows.append(r)
+            cols.append(c)
+            vals.append(v)
+            if len(out) > 3:
+                low.extend(out[3])
+        if self.fd is not None:
+            r, c, v = self.fd.coo(x, self.h)
+            rows.append(r)
+            cols.append(c)
+            vals.append(v)
+        k = 0
+        for g in self.con_goals:
+            kk = len(np.asarray(g.constraint(x)[0]).reshape(-1))
+            out = g.constraint_hessian(x, multipliers[k:k + kk])
+            k += kk
+            if out is not None:
+                rows.append(out[0])
+                cols.append(out[1])
+                vals.append(out[2])
+        if rows:
+            rows, cols, vals = np.concatenate(rows), np.concatenate(cols), np.concatenate(vals)
+        else:
+            rows, cols, vals = np.zeros(0, np.intp), np.zeros(0, np.intp), np.zeros(0)
+        return rows, cols, vals, low
+
+    def _free_rigid_modes(self, x, rows, cols, vals, low):
+        """Rigid motions that the supports allow and no goal resists, (k, N, 3).
+
+        A candidate must keep every hard anchor still and every exact sliding
+        particle on its line or plane. Goals whose forces do not turn with
+        the body (``Goal.turns_with_body = False``: loads, gravity) resist
+        rotations: a chain hanging from two anchors can swing about the
+        anchor axis, but gravity makes that a real, stiff motion, which must
+        not be gauged away. Translations stay free for them (constant forces).
+        """
+        modes = self._allowed_rigid_modes(x)
+        fixed_dir = any(not getattr(g, "turns_with_body", True) for g in self.goals)
+        return [g for g, w in modes if not (fixed_dir and np.abs(w).max() > 1e-12)]
+
+    def _allowed_rigid_modes(self, x):
+        """Rigid motions that every hard anchor and exact sliding support allows, [(g, w)]."""
+        G = np.array(_rigid_modes(x - x.mean(axis=0)))  # (6, N, 3)
+        W = np.vstack([np.zeros((3, 3)), np.eye(3)])  # angular velocity of each basis mode
+        rows = [G[:, self.fixed_idx, :].reshape(6, -1)]
+        if len(self.slide_idx):
+            off = G[:, self.slide_idx, :] - np.einsum("kij,mkj->mki", self.slide_P, G[:, self.slide_idx, :])
+            rows.append(off.reshape(6, -1))
+        C = np.concatenate(rows, axis=1).T  # (constraints, 6)
+        if C.shape[0] == 0:
+            return [(G[k], W[k]) for k in range(6)]
+        scale = np.abs(G).max()
+        _, sv, Vt = np.linalg.svd(C, full_matrices=True)
+        sv = np.concatenate([sv, np.zeros(6 - len(sv))])
+        null = Vt[sv <= 1e-10 * max(scale, 1.0)]
+        return [(np.tensordot(c, G, axes=1), c @ W) for c in null]
+
+    # -- step -------------------------------------------------------------------
+
+    def direction(self, x, R, A, multipliers, rigid_weights=None, shift=None):
+        """Newton step ``dx`` (N, 3) for residual ``R``, or None if the solve fails.
+
+        ``A``: constraint gradients restricted to the allowed motions, (K, 3N), or None.
+        ``rigid_weights``: per particle weights of the rigid mode force (free floating systems).
+        """
+        n, N3 = self.n, 3 * self.n
+        rows, cols, vals, low = self.jacobian(x, multipliers)
+        if shift is not None:
+            # J - M: the implicit (pseudo-transient) step's mass term, one
+            # number or one 3x3 block per particle.
+            shift = np.asarray(shift, float)
+            if shift.ndim == 1:
+                d3 = np.arange(N3)
+                rows = np.concatenate([rows, d3])
+                cols = np.concatenate([cols, d3])
+                vals = np.concatenate([vals, -np.repeat(shift, 3)])
+            else:
+                ii = np.arange(n)
+                r2, c2, v2 = block_coo(ii, ii, -shift)
+                rows = np.concatenate([rows, r2])
+                cols = np.concatenate([cols, c2])
+                vals = np.concatenate([vals, v2])
+        tr, tc, tv = self.T
+        ndof = self.ndof
+        borders_c, borders_r = [], []  # columns added to J (force side), rows (motion side), full length
+        for u, w in low:
+            borders_c.append(np.asarray(u, float).reshape(-1))
+            borders_r.append(np.asarray(w, float).reshape(-1))
+        nlow = len(low)
+        if A is not None and len(A):
+            for a in A:
+                borders_c.append(a)
+                borders_r.append(a)
+        gauge = False
+        if rigid_weights is not None:
+            # Free body: the six rigid motions; their forces m g are what the
+            # dynamic relaxation's rigid mode removal takes out, and the step
+            # carries no momentum or angular momentum (sum m dx = 0,
+            # sum m d x dx = 0), like dynamic relaxation's own motion.
+            m = rigid_weights
+            cm = (m[:, None] * x).sum(axis=0) / m.sum()
+            for g in _rigid_modes(x - cm):
+                borders_c.append((m[:, None] * g).reshape(-1))
+                borders_r.append((m[:, None] * g).reshape(-1))
+            gauge = True
+        elif not self.soft_support:
+            # Held, but maybe not in every direction: a half balloon whose cut
+            # slides on its mirror plane can still move within that plane.
+            # Those rigid motions leave the equations singular; fix the gauge
+            # (no step along them) like for a free body.
+            for g in self._free_rigid_modes(x, rows, cols, vals, low):
+                borders_c.append(g.reshape(-1))
+                borders_r.append(g.reshape(-1))
+                gauge = True
+        nb = len(borders_c)
+        size = ndof + nb
+        rhs = np.zeros(size)
+        if _sp is not None and self.linear_solver != "dense":
+            J = _sp.csr_matrix((vals, (rows, cols)), shape=(N3, N3))
+            T = _sp.csr_matrix((tv, (tr, tc)), shape=(N3, ndof))
+            Jr = (T.T @ J @ T).tocsr()
+            r0 = -(T.T @ R.reshape(-1))
+            Bc = T.T @ np.array(borders_c).T if nb else np.zeros((ndof, 0))
+            Br = (T.T @ np.array(borders_r).T).T if nb else np.zeros((0, ndof))
+            D = np.zeros((nb, nb))
+            D[np.arange(nlow), np.arange(nlow)] = -1.0
+            # The borders are dense (a volume gradient, rigid motions), so they go
+            # into a Schur complement instead of the sparse factorisation. A free
+            # body's Jr is singular along its rigid motions (which the borders
+            # remove): factorise Jr + eps I and refine against the exact system.
+            eps = 0.0
+            if gauge:
+                eps = 1e-8 * float(np.abs(Jr.diagonal()).mean() or 1.0)
+            Jc = (Jr + eps * _sp.identity(ndof, format="csr")).tocsc()
+
+            def apply_K(z):
+                return np.concatenate([Jr @ z[:ndof] + Bc @ z[ndof:], Br @ z[:ndof] + D @ z[ndof:]])
+
+            try:
+                with np.errstate(all="ignore"):
+                    lu = _spla.splu(Jc, permc_spec="MMD_AT_PLUS_A")
+                    if nb:
+                        Y = lu.solve(np.ascontiguousarray(Bc))
+                        Sinv = np.linalg.inv(D - Br @ Y)
+
+                    def approx(b):
+                        y = lu.solve(b[:ndof])
+                        if not nb:
+                            return y
+                        sv = Sinv @ (b[ndof:] - Br @ y)
+                        return np.concatenate([y - Y @ sv, sv])
+
+                    b = np.concatenate([r0, np.zeros(nb)])
+                    sol = approx(b)
+                    if eps:
+                        bn = np.linalg.norm(b)
+                        for _ in range(20):
+                            res = b - apply_K(sol)
+                            if np.linalg.norm(res) <= 1e-13 * bn:
+                                break
+                            sol = sol + approx(res)
+            except Exception:
+                return None
+            if not np.all(np.isfinite(sol)):
+                return None
+            dx = T @ sol[:ndof]
+        else:
+            if size > DENSE_LIMIT:
+                return None
+            J = np.zeros((N3, N3))
+            np.add.at(J, (rows, cols), vals)
+            T = np.zeros((N3, ndof))
+            T[tr, tc] = tv
+            K = np.zeros((size, size))
+            K[:ndof, :ndof] = T.T @ J @ T
+            if nb:
+                K[:ndof, ndof:] = T.T @ np.array(borders_c).T
+                K[ndof:, :ndof] = np.array(borders_r) @ T
+                if nlow:
+                    K[ndof + np.arange(nlow), ndof + np.arange(nlow)] = -1.0
+            rhs[:ndof] = -(T.T @ R.reshape(-1))
+            try:
+                sol = np.linalg.solve(K, rhs)
+            except np.linalg.LinAlgError:
+                return None
+            if not np.all(np.isfinite(sol)):
+                return None
+            dx = T @ sol[:ndof]
+        return dx.reshape(n, 3)
+
+
+def _rigid_modes(d):
+    """The six rigid motions (3 translations, 3 rotations about the origin of ``d``), shape (6, N, 3)."""
+    n = len(d)
+    out = [np.tile(e, (n, 1)) for e in np.eye(3)]
+    out += [np.cross(e, d) for e in np.eye(3)]
+    return out
+
+
+def _have_any(T):
+    return len(T[0]) > 0
+
+
+from .goals.base import Goal as _Goal  # noqa: E402
+
+_base_jacobian = _Goal.jacobian

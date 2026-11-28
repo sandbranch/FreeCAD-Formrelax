@@ -126,6 +126,9 @@ class CSTMembraneGoal(Goal):
         for k in range(3):
             scatter_add(stiffness, self.faces[:, k], coef * self._gnorm[:, k] * gsum)
 
+    def stencil(self):
+        return self.faces
+
     def energy(self, x):
         _, E = self._kinematics(x)
         S = self._stress(E)

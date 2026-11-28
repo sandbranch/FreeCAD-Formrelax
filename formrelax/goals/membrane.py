@@ -209,6 +209,9 @@ class MembraneGoal(Goal):
         force += out
         stiffness += s + extra
 
+    def stencil(self):
+        return self.faces
+
     def energy(self, x):
         return float(np.sum(self.tension * self.areas(x)))
 

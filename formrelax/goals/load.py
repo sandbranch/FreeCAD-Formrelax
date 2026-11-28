@@ -18,6 +18,8 @@ class LoadGoal(Goal):
         One vector for all particles, or one per particle.
     """
 
+    turns_with_body = False
+
     def __init__(self, indices, forces):
         self.indices = np.atleast_1d(np.asarray(indices, dtype=np.intp))
         f = np.asarray(forces, dtype=float)
@@ -29,6 +31,12 @@ class LoadGoal(Goal):
 
     def accumulate(self, x, force, stiffness):
         scatter_add(force, self.indices, self.forces)
+
+    def jacobian(self, x):
+        return np.zeros(0, np.intp), np.zeros(0, np.intp), np.zeros(0)
+
+    def stencil(self):
+        return np.zeros((0, 1), np.intp)
 
     def energy(self, x):
         return float(-np.sum(self.forces * x[self.indices]))
@@ -51,6 +59,8 @@ class GravityGoal(Goal):
         Gravitational acceleration. Default (0, 0, -9.81).
     """
 
+    turns_with_body = False
+
     def __init__(self, g=(0.0, 0.0, -9.81)):
         self.g = np.asarray(g, dtype=float).reshape(3).copy()
         self._weights = None
@@ -60,6 +70,12 @@ class GravityGoal(Goal):
 
     def accumulate(self, x, force, stiffness):
         force += self._weights
+
+    def jacobian(self, x):
+        return np.zeros(0, np.intp), np.zeros(0, np.intp), np.zeros(0)
+
+    def stencil(self):
+        return np.zeros((0, 1), np.intp)
 
     def energy(self, x):
         return float(-np.sum(self._weights * x))

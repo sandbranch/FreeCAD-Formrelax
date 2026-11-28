@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .base import Goal, _broadcast, register, scatter_add
+from .base import Goal, _broadcast, _scatter_block, register, scatter_add
 
 
 @register
@@ -64,6 +64,60 @@ class LengthGoal(Goal):
         s = np.maximum(self.stiffness, np.abs(f) / safe)
         scatter_add(stiffness, i, s)
         scatter_add(stiffness, j, s)
+
+    block_stiffness = True
+
+    def accumulate_block(self, x, force, stiffness, block):
+        """Forces as :meth:`accumulate`; stiffness as 3x3 blocks.
+
+        The element stiffness of a spring is ``[[B, -B], [-B, B]]`` with
+        ``B = k u u^T + f/l (I - u u^T)``. With ``|B|`` (the geometric part
+        taken as ``|f|/l``), ``2 diag(|B|, |B|) - K_e`` is positive
+        semidefinite, so adding ``|B|`` to both ends is the block version of
+        the scalar bound ``max(k, |f|/l)``, and keeps the solver's stability
+        argument. Stiff along the spring, soft across it.
+        """
+        i, j = self.edges[:, 0], self.edges[:, 1]
+        d = x[j] - x[i]
+        length = np.linalg.norm(d, axis=1)
+        safe = np.where(length > 0.0, length, 1.0)
+        f = self.stiffness * (length - self.rest_lengths)
+        if self.tension_only:
+            f = np.maximum(f, 0.0)
+        fv = (f / safe)[:, None] * d
+        scatter_add(force, i, fv)
+        scatter_add(force, j, -fv)
+        u = d / safe[:, None]
+        g = np.abs(f) / safe
+        k = self.stiffness
+        if self.tension_only:
+            k = np.where(length > self.rest_lengths, k, 0.0)
+        B = (k - g)[:, None, None] * np.einsum("ki,kj->kij", u, u)
+        B[:, 0, 0] += g
+        B[:, 1, 1] += g
+        B[:, 2, 2] += g
+        _scatter_block(block, i, B)
+        _scatter_block(block, j, B)
+
+    def jacobian(self, x):
+        from ..newton import pair_blocks
+        i, j = self.edges[:, 0], self.edges[:, 1]
+        d = x[j] - x[i]
+        length = np.linalg.norm(d, axis=1)
+        safe = np.where(length > 0.0, length, 1.0)
+        f = self.stiffness * (length - self.rest_lengths)
+        k = self.stiffness.copy()
+        if self.tension_only:
+            slack = f <= 0.0
+            f = np.where(slack, 0.0, f)
+            k = np.where(slack, 0.0, k)
+        u = d / safe[:, None]
+        g = f / safe
+        B = (k - g)[:, None, None] * np.einsum("ki,kj->kij", u, u) + g[:, None, None] * np.eye(3)
+        return pair_blocks(i, j, B)
+
+    def stencil(self):
+        return self.edges
 
     def energy(self, x):
         dl = self.lengths(x) - self.rest_lengths

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .base import Goal, _broadcast, register, scatter_add
+from .base import Goal, _broadcast, _scatter_block, register, scatter_add
 from .length import LengthGoal
 
 
@@ -48,6 +48,40 @@ class CableGoal(Goal):
         s = np.abs(self.tension) / safe
         scatter_add(stiffness, i, s)
         scatter_add(stiffness, j, s)
+
+    block_stiffness = True
+
+    def accumulate_block(self, x, force, stiffness, block):
+        """Forces as :meth:`accumulate`; stiffness ``|T|/l (I - u u^T)`` per end (none along the cable)."""
+        i, j = self.edges[:, 0], self.edges[:, 1]
+        d = x[j] - x[i]
+        length = np.linalg.norm(d, axis=1)
+        safe = np.where(length > 0.0, length, 1.0)
+        fv = (self.tension / safe)[:, None] * d
+        scatter_add(force, i, fv)
+        scatter_add(force, j, -fv)
+        u = d / safe[:, None]
+        g = np.abs(self.tension) / safe
+        B = -g[:, None, None] * np.einsum("ki,kj->kij", u, u)
+        B[:, 0, 0] += g
+        B[:, 1, 1] += g
+        B[:, 2, 2] += g
+        _scatter_block(block, i, B)
+        _scatter_block(block, j, B)
+
+    def jacobian(self, x):
+        from ..newton import pair_blocks
+        i, j = self.edges[:, 0], self.edges[:, 1]
+        d = x[j] - x[i]
+        length = np.linalg.norm(d, axis=1)
+        safe = np.where(length > 0.0, length, 1.0)
+        u = d / safe[:, None]
+        g = self.tension / safe
+        B = g[:, None, None] * (np.eye(3) - np.einsum("ki,kj->kij", u, u))
+        return pair_blocks(i, j, B)
+
+    def stencil(self):
+        return self.edges
 
     def energy(self, x):
         return float(np.sum(self.tension * self.lengths(x)))

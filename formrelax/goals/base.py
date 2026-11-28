@@ -46,6 +46,15 @@ def scatter_add(out: np.ndarray, idx: np.ndarray, values: np.ndarray) -> None:
             out[:, c] += np.bincount(idx, weights=values[:, c], minlength=n)
 
 
+def _scatter_block(out: np.ndarray, idx: np.ndarray, blocks: np.ndarray) -> None:
+    """``out[idx] += blocks`` for (N, 3, 3) ``out`` and (k, 3, 3) ``blocks``."""
+    n = out.shape[0]
+    flat = blocks.reshape(len(blocks), 9)
+    acc = out.reshape(n, 9)
+    for c in range(9):
+        acc[:, c] += np.bincount(idx, weights=flat[:, c], minlength=n)
+
+
 def _broadcast(value, n: int) -> np.ndarray:
     arr = np.asarray(value, dtype=float)
     if arr.ndim == 0:
@@ -59,6 +68,14 @@ class Goal:
     #: True for goals that tie particles to fixed space (anchors), so the
     #: solver knows the system is held and keeps its rigid body modes.
     supports = False
+
+    #: False for goals whose forces keep their direction when the body
+    #: rotates (loads, gravity): Newton steps then do not treat rotations
+    #: that the supports allow as free (see formrelax.newton).
+    turns_with_body = True
+
+    #: True for goals that implement :meth:`accumulate_block`.
+    block_stiffness = False
 
     def bind(self, system) -> None:
         """Called once by the solver before iterating. Default: nothing."""
@@ -95,6 +112,42 @@ class Goal:
 
     def accumulate(self, x: np.ndarray, force: np.ndarray, stiffness: np.ndarray) -> None:
         raise NotImplementedError
+
+    def jacobian(self, x: np.ndarray):
+        """Analytic force Jacobian ``dF/dx`` for Newton steps, or None.
+
+        Return ``(rows, cols, values)`` COO triplets in flat coordinates
+        (particle ``i``, axis ``d`` is ``3 i + d``), optionally with a fourth
+        item: a list of ``(u, w)`` flat vectors adding the low rank terms
+        ``u w^T`` (for a global coupling such as a gas pressure).
+        Goals that do not override this get finite differences over their
+        :meth:`stencil`.
+        """
+        return None
+
+    def stencil(self):
+        """Particle groups whose forces depend on each other, shape (m, k), or None.
+
+        The force on any particle of a group may depend on the positions of
+        every particle of that group, and on nothing else. Used to colour
+        the finite difference Jacobian; None means unknown (no Newton step).
+        """
+        return None
+
+    def constraint_hessian(self, x: np.ndarray, multipliers: np.ndarray):
+        """``sum_k multipliers_k d^2 c_k / dx^2`` as COO triplets, or None (for :meth:`constraint`)."""
+        return None
+
+    def accumulate_block(self, x, force, stiffness, block) -> None:
+        """Like :meth:`accumulate`, but may add 3x3 stiffness blocks, shape (N, 3, 3), into ``block``.
+
+        Each particle's block must bound (in the Loewner order, like the
+        scalar stiffness bounds the eigenvalues) the diagonal block of the
+        goal's element stiffnesses it touches, so that the solver's block
+        masses stay stable. Scalar contributions may still go into
+        ``stiffness`` (they count as ``s * I``).
+        """
+        self.accumulate(x, force, stiffness)
 
     def energy(self, x: np.ndarray) -> float:
         """Potential energy of this goal at ``x`` (used for diagnostics and tests)."""

@@ -57,6 +57,21 @@ Algorithm (per iteration, everything vectorised over particles)
    (with our step indexing this is the midpoint of the last move,
    ``x - 0.5 dt v``), zero the velocities and restart there with a half
    step.
+
+Newton steps (``method="newton"``, the default ``"auto"`` when it pays)
+------------------------------------------------------------------------
+Dynamic relaxation needs about ``sqrt(stiffest / softest)`` iterations;
+a near-inextensible chain (100 links, EA = 1e5 x weight) took 232 000.
+The Newton path replaces the explicit steps by implicit ones, ``(M / tau
+- J) dx = R`` (pseudo-transient continuation, Kelley and Keyes 1998) with
+the fictitious masses as ``M``: small ``tau`` is a short step along the
+overdamped fictitious motion (so it heads for the same stable equilibrium
+dynamic relaxation finds), and ``tau`` grows as the residual falls, which
+turns the step into Newton's. Each step must lower the mass weighted
+residual norm (short backtracking, then a smaller ``tau``); after a run of
+failures dynamic relaxation finishes the job. Constraints, sliding
+supports, held volumes and free floating bodies enter as in the steps
+above (see :mod:`formrelax.newton`). The stopping test is unchanged.
 """
 
 from __future__ import annotations
@@ -76,14 +91,42 @@ class Result:
     residual: float  #: max residual force magnitude over free particles (allowed directions only for sliding ones)
     resets: int  #: number of kinetic-damping resets
     history: list = field(default_factory=list)  #: residual per iteration if requested
+    newton_steps: int = 0  #: accepted Newton steps; each also counts as an iteration
 
 
-def _evaluate(goals, x, n):
+def _evaluate(goals, x, n, block=None):
     force = np.zeros((n, 3))
     stiffness = np.zeros(n)
     for g in goals:
-        g.accumulate(x, force, stiffness)
+        if block is not None and g.block_stiffness:
+            g.accumulate_block(x, force, stiffness, block)
+        else:
+            g.accumulate(x, force, stiffness)
     return force, stiffness
+
+
+class _Masses:
+    """Fictitious masses: one scalar per particle, or a 3x3 block per particle.
+
+    ``inv(R)`` is ``M^-1 R`` restricted to the allowed motions,
+    ``energy(v)`` the kinetic energy and ``scalar`` a positive weight per
+    particle for the rigid mode removal.
+    """
+
+    def __init__(self, scalar, block_inv=None, block=None):
+        self.scalar = scalar
+        self.block_inv = block_inv
+        self.block = block
+
+    def inv(self, R):
+        if self.block_inv is None:
+            return R / self.scalar[:, None]
+        return np.einsum("kij,kj->ki", self.block_inv, R)
+
+    def energy(self, v):
+        if self.block is None:
+            return 0.5 * float(np.sum(self.scalar * np.sum(v * v, axis=1)))
+        return 0.5 * float(np.einsum("ki,kij,kj->", v, self.block, v))
 
 
 def relax(
@@ -96,6 +139,11 @@ def relax(
     callback=None,
     inplace: bool = False,
     rigid="auto",
+    masses="scalar",
+    block_floor=1e-3,
+    method="auto",
+    tau0=1e3,
+    linear_solver="auto",
 ) -> Result:
     """Relax ``system`` to static equilibrium.
 
@@ -125,6 +173,36 @@ def relax(
         ``supports = True`` such as an anchor), e.g. a free floating
         bubble. A body with unbalanced loads (gravity and no support) then
         relaxes in its accelerating frame instead of falling away.
+    masses : ``"block"`` or ``"scalar"``
+        ``"block"``: goals that can (``LengthGoal``, ``CableGoal``) report
+        a 3x3 stiffness block per particle instead of one number, and the
+        fictitious mass of a particle becomes a 3x3 matrix. A stiff spring
+        then makes a particle heavy only along the spring, not across it,
+        so a nearly inextensible chain or net moves at the speed of its
+        soft (tension) stiffness sideways. ``"scalar"``: one mass per
+        particle from the largest eigenvalue (the default for dynamic
+        relaxation). Block masses cut a 21x21 stiff cable net from 997 to
+        118 iterations, but overshoot near a limit point (a spring balloon
+        just below its limit pressure ran away), so they are opt-in for
+        dynamic relaxation; Newton steps always use them for their mass term.
+    block_floor : float
+        Block mode: every block gets at least ``block_floor * trace`` in
+        each direction, so a direction nothing resists (a slack spring
+        sideways) still has some mass.
+    method : ``"auto"``, ``"newton"`` or ``"dr"``
+        ``"dr"``: dynamic relaxation only. ``"newton"``: implicit
+        (pseudo-transient continuation) Newton steps, see
+        :mod:`formrelax.newton`; if they stall, dynamic relaxation finishes.
+        ``"auto"`` (default): Newton when scipy is installed (sparse
+        solves) or the problem is small (at most ``AUTO_DENSE_LIMIT``
+        unknowns, dense numpy solves), otherwise dynamic relaxation. Every
+        method stops on the same test (largest residual force below
+        ``tol``), so they reach the same equilibrium; only a free floating
+        body's placement (a rigid motion nothing fixes) can differ.
+    tau0 : float
+        Newton: first pseudo time step (in units of the explicit step).
+    linear_solver : ``"auto"``, ``"scipy"`` or ``"dense"``
+        Newton: sparse LU from scipy, or dense numpy.
 
     Notes
     -----
@@ -222,7 +300,7 @@ def relax(
         R -= m[:, None] * (acc + np.cross(alpha, d))
         return R
 
-    state = {"A": None}
+    state = {"A": None, "lam": np.zeros(0)}
 
     def project(a):
         """Remove the components along the current constraint gradients (in place)."""
@@ -235,30 +313,57 @@ def relax(
     def constrain(a):
         return project(constrain_local(a))
 
-    def masses(stiffness):
+    if method not in ("auto", "dr", "newton"):
+        raise ValueError("method must be 'auto', 'dr' or 'newton'")
+    has_block = any(g.block_stiffness for g in goals)
+    use_block = masses == "block" and has_block
+    if masses not in ("block", "scalar"):
+        raise ValueError("masses must be 'block' or 'scalar'")
+    eye = np.eye(3)
+
+    def make_masses(stiffness, block):
         s = stiffness.copy()
-        # A free particle with no stiff goal (only loads, say) would get zero
-        # mass; give it the largest mass present so it moves, but slowly.
-        floor = s.max() if s.max() > 0.0 else 1.0
-        s[s <= 0.0] = floor
-        return mass_factor * dt * dt * s
+        if block is None:
+            # A free particle with no stiff goal (only loads, say) would get zero
+            # mass; give it the largest mass present so it moves, but slowly.
+            floor = s.max() if s.max() > 0.0 else 1.0
+            s[s <= 0.0] = floor
+            return _Masses(mass_factor * dt * dt * s)
+        Mb = block + s[:, None, None] * eye
+        tr = np.trace(Mb, axis1=1, axis2=2)
+        empty = tr <= 0.0
+        if empty.any():
+            # As in scalar mode: nothing stiff touches it, give it the largest mass present.
+            top = tr.max() if tr.max() > 0.0 else 3.0
+            Mb[empty] = (top / 3.0) * eye
+            tr[empty] = top
+        Mb += (block_floor * tr)[:, None, None] * eye
+        Mb *= mass_factor * dt * dt
+        Minv = np.linalg.inv(Mb)
+        Minv[fixed] = 0.0
+        if len(slide_idx):
+            P = slide_P
+            Minv[slide_idx] = np.linalg.pinv(P @ Mb[slide_idx] @ P, hermitian=True)
+        return _Masses(np.trace(Mb, axis1=1, axis2=2) / 3.0, Minv, Mb)
 
     def evaluate(xc):
         """Constrained residual and fictitious masses at ``xc``."""
-        R, S = _evaluate(goals, xc, n)
+        block = np.zeros((n, 3, 3)) if use_block else None
+        R, S = _evaluate(goals, xc, n, block)
         constrain_local(R)
         if con_goals:
             _, A = gather(xc)
             state["A"] = A
             lam = -np.linalg.solve(A @ A.T, A @ R.reshape(-1))
+            state["lam"] = lam
             k = 0
             for g, kk in zip(con_goals, con_counts):
                 g.constraint_reaction(xc, lam[k:k + kk], S)
                 k += kk
             project(R)
-        m = masses(S)
+        m = make_masses(S, block)
         if use_rigid:
-            derigid_force(R, m, xc)
+            derigid_force(R, m.scalar, xc)
             # The removed force can have a part along the constraint gradients,
             # which no motion relaxes; take it out again. A closed mesh's volume
             # gradient has no net force or torque, so R stays free of rigid parts.
@@ -276,20 +381,109 @@ def relax(
 
     R, m = evaluate(x)
     # First step is a half step (leapfrog start from rest).
-    v[free] = 0.5 * dt * R[free] / m[free, None]
+    v = 0.5 * dt * m.inv(R)
+    v[fixed] = 0.0
 
     residual = float(np.sqrt((R * R).sum(axis=1)).max()) if n else 0.0
     it = 0
     converged = residual < tol
-    while not converged and it < max_iter:
+
+    newton = None
+    if method in ("newton", "auto"):
+        from .newton import AUTO_DENSE_LIMIT, NewtonSolver, have_scipy
+        newton = NewtonSolver(goals, n, x, fixed, slide_idx, slide_P, con_goals, linear_solver)
+        if not newton.available:
+            newton = None
+        elif method == "auto" and not have_scipy() and newton.ndof > AUTO_DENSE_LIMIT:
+            newton = None  # dense numpy solves would cost more than they save
+    if newton is not None and has_block and not use_block:
+        # Newton (pseudo-transient) steps use block masses as their mass term:
+        # heavy only along stiff members, so a stiff chain is not held back sideways.
+        use_block = True
+        R, m = evaluate(x)
+    newton_steps = 0
+
+    def merit(Rc, w):
+        # Residual norm weighted by inverse fictitious masses: a stiff member's
+        # large force errors do not swamp the soft directions.
+        return float(np.sqrt((w * (Rc * Rc).sum(axis=1)).sum()))
+
+    if newton is not None:
+        # Pseudo-transient continuation (Kelley and Keyes 1998): implicit
+        # (backward Euler) steps of the overdamped fictitious motion
+        # M dx/dt = R, i.e. (M / tau - J) dx = R. A small tau is a short,
+        # safe, gradient-flow-like step that heads for the same stable
+        # equilibrium dynamic relaxation finds; tau grows as the residual
+        # falls (switched evolution relaxation), and for large tau the step
+        # is Newton's, with its fast final convergence.
+        tau = float(tau0)
+        fails = 0
+        while not converged and it < max_iter:
+            it += 1
+            A = state["A"] if con_goals else None
+            w = 1.0 / m.scalar
+            phi0 = merit(R, w)
+            d = None
+            try:
+                with np.errstate(all="ignore"):
+                    d = newton.direction(x, R, A, state["lam"], m.scalar if use_rigid else None,
+                                         shift=(m.block if m.block is not None else m.scalar) / tau)
+            except (np.linalg.LinAlgError, FloatingPointError, ValueError):
+                d = None
+            ok = False
+            if d is not None:
+                # Short backtracking along the step first (stiff members make a
+                # full step overshoot), then a smaller tau if that fails.
+                for alpha in (1.0, 0.5, 0.25, 0.125):
+                    xt = x.copy()
+                    xt[free] += alpha * d[free]
+                    try:
+                        with np.errstate(all="ignore"):
+                            if con_goals:
+                                correct(xt)
+                            Rt, mt = evaluate(xt)
+                        phi = merit(Rt, w)
+                        ok = bool(np.all(np.isfinite(Rt))) and phi < phi0
+                    except (np.linalg.LinAlgError, FloatingPointError):
+                        ok = False
+                    if ok:
+                        break
+            if ok:
+                x, R, m = xt, Rt, mt
+                newton_steps += 1
+                fails = 0
+                # Switched evolution relaxation, but at least 4x per accepted step.
+                tau = min(tau * max(4.0, phi0 / max(phi, 1e-300)), 1e16)
+            else:
+                fails += 1
+                tau *= 0.25
+                R, m = evaluate(x)
+                if fails > 12:
+                    break  # give the rest to dynamic relaxation
+            residual = float(np.sqrt((R * R).sum(axis=1)).max())
+            if record_history:
+                history.append(residual)
+            if callback is not None and callback(it, x, residual):
+                newton = "stopped"
+                break
+            converged = residual < tol
+        if not converged and newton != "stopped":
+            # Dynamic relaxation takes over, with its own masses again.
+            use_block = masses == "block" and has_block
+            R, m = evaluate(x)
+        v = 0.5 * dt * m.inv(R)
+        v[fixed] = 0.0
+        ke_prev = 0.0
+
+    while newton != "stopped" and not converged and it < max_iter:
         it += 1
         x[free] += dt * v[free]
         if con_goals:
             correct(x)
         R_new, m = evaluate(x)
-        v_new = v + dt * R_new / m[:, None]
+        v_new = v + dt * m.inv(R_new)
         constrain(v_new)
-        ke = 0.5 * float(np.sum(m * np.sum(v_new * v_new, axis=1)))
+        ke = m.energy(v_new)
 
         if ke < ke_prev:
             # Kinetic energy peak passed somewhere in the last step: reset.
@@ -299,8 +493,8 @@ def relax(
             if con_goals:
                 correct(x)
             R, m = evaluate(x)
-            v = np.zeros((n, 3))
-            v[free] = 0.5 * dt * R[free] / m[free, None]
+            v = 0.5 * dt * m.inv(R)
+            v[fixed] = 0.0
             ke_prev = 0.0
             resets += 1
         else:
@@ -315,4 +509,5 @@ def relax(
 
     if inplace:
         system.positions[:] = x
-    return Result(positions=x, converged=converged, iterations=it, residual=residual, resets=resets, history=history)
+    return Result(positions=x, converged=converged, iterations=it, residual=residual, resets=resets, history=history,
+                  newton_steps=newton_steps)

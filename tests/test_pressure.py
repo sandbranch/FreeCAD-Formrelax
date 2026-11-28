@@ -264,7 +264,8 @@ def test_half_balloon_on_symmetry_plane_matches_full_balloon():
     L = np.linalg.norm(v[e[:, 1]] - v[e[:, 0]], axis=1)
     full = fr.ParticleSystem(v)
     full.add(fr.LengthGoal(e, r * L, k), fr.PressureGoal(f, p))
-    xf = fr.relax(full, tol=1e-11).positions
+    rf = fr.relax(full, tol=1e-11)
+    xf = rf.positions
 
     vh, fh = uv_sphere(12, 24, half=True)
     eh = fr.mesh.edges_from_faces(fh)
@@ -282,6 +283,14 @@ def test_half_balloon_on_symmetry_plane_matches_full_balloon():
     xh = result.positions
     match = fr.mesh.nearest_vertices(v, vh)  # same start positions
     assert np.abs(v[match] - vh).max() < 1e-12
+    if rf.newton_steps:
+        # The full balloon floats free, so its placement is a gauge choice:
+        # Newton steps end it turned by about 0.1 degree against dynamic
+        # relaxation (same shape to 4e-11). Compare the shapes, placed alike.
+        a, b = xf[match] - xf[match].mean(axis=0), xh - xh.mean(axis=0)
+        U, _, Vt = np.linalg.svd(a.T @ b)
+        Q = U @ np.diag([1.0, 1.0, np.sign(np.linalg.det(U @ Vt))]) @ Vt
+        xf = (xf - xf[match].mean(axis=0)) @ Q + xh.mean(axis=0)
     err = np.abs(xf[match] - xh).max()
     print(f"\nhalf balloon vs full balloon: max difference {err:.1e}, "
           f"cut nodes off plane {np.abs(xh[cut, 1]).max():.1e}")

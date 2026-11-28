@@ -115,6 +115,7 @@ class VolumeGoal(Goal):
         keys = rows * n + cols
         uniq, inv = np.unique(keys, return_inverse=True)
         self._pairs = (uniq // n, inv.reshape(-1), np.concatenate(src), np.concatenate(sign) / 6.0, len(uniq))
+        self._pair_cols = uniq % n
 
     # -- geometry ---------------------------------------------------------------
 
@@ -172,6 +173,34 @@ class VolumeGoal(Goal):
         p = float(multipliers[0]) / self._scale
         self.pressure = p
         stiffness += abs(p) * self._hessian_rowsums(x)
+
+    def hessian_coo(self, x, scale=1.0):
+        """``scale * d^2 V / dx^2`` as COO triplets (cross product blocks per vertex pair)."""
+        from ..newton import block_coo, skew
+        owner, inv, src, w, npair = self._pairs
+        vec = w[:, None] * (x[src] - self.origin)
+        acc = np.zeros((npair, 3))
+        scatter_add(acc, inv, vec)
+        # rows of the pairs: owner; columns: recover from the keys
+        return block_coo(owner, self._pair_cols, scale * skew(acc))
+
+    def jacobian(self, x):
+        if self.mode != "gas":
+            return np.zeros(0, np.intp), np.zeros(0, np.intp), np.zeros(0)
+        V = self.volume(x)
+        p = self.gas_pressure(V)
+        g = self.volume_gradient(x).reshape(-1)
+        dpdv = -self.gamma * (p + self.ambient) / V
+        r, c, v = self.hessian_coo(x, p)
+        return r, c, v, [(dpdv * g, g)]
+
+    def stencil(self):
+        return self.faces
+
+    def constraint_hessian(self, x, multipliers):
+        if self.mode != "constant":
+            return None
+        return self.hessian_coo(x, float(multipliers[0]) / self._scale)
 
     def energy(self, x):
         if self.mode != "gas":

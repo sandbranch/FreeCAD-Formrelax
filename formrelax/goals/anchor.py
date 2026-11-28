@@ -46,6 +46,15 @@ class AnchorGoal(Goal):
         scatter_add(force, self.indices, self.strength[:, None] * (self.targets - x[self.indices]))
         scatter_add(stiffness, self.indices, self.strength)
 
+    def jacobian(self, x):
+        if self.strength is None:
+            return np.zeros(0, np.intp), np.zeros(0, np.intp), np.zeros(0)
+        r = (3 * self.indices[:, None] + np.arange(3)).reshape(-1)
+        return r, r, -np.repeat(self.strength, 3)
+
+    def stencil(self):
+        return self.indices[:, None]
+
     def energy(self, x):
         if self.strength is None:
             return 0.0

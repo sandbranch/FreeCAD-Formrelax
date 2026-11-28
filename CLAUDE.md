@@ -450,3 +450,140 @@ Closes both open points above (bubble stability, free edges).
   - `"constant"` mode on an open mesh measures the cone volume from
     `origin`; only exact when the boundary is fixed (or planar with
     `origin` in its plane, or sliding on that plane).
+
+### Performance round: Newton steps, block masses, GPU check (2026-11-28)
+
+Done, tested, committed locally (not pushed). Version 0.5.0. Closes the
+round 1 open question (stiff problems) and the slow irregular bubbles.
+`bench/run.py` (cases in `bench/cases.py`) times every option below;
+all numbers are wall time on this machine (24 threads), same tolerances
+as the tests (1e-8 to 1e-12).
+
+- Profiled first. DR cost per iteration was 65 us (51-node chain) to 8 ms
+  (2562-node bubble); on the bubbles a third of it is `np.cross` overhead
+  and the volume constraint's repeated gradient. That is a constant
+  factor; the real cost was the iteration count, so that is what this
+  round attacks.
+- Measured options, kept only what won and stays exact (the stopping test
+  is untouched: largest residual force below `tol`):
+  - Better fictitious masses: `relax(masses="block")`. `LengthGoal` and
+    `CableGoal` report a 3x3 stiffness block per particle
+    (`Goal.accumulate_block`, `block_stiffness = True`; the block bound
+    `2 diag(|B|, |B|) >= K_e` keeps the stability argument). Stiff cable
+    net 21x21 (EA 1e4): 997 -> 118 iterations. Hanging chain only 2x
+    (232k -> 127k): its slow modes are inextensible motions, which move
+    nodes along the stiff links too, so no diagonal mass helps. Block
+    masses overshoot near a limit point (a spring icosahedron at p = 1.05,
+    limit 1.088, ran away), so they stay opt-in for DR (default
+    `"scalar"`, bit for bit the old behaviour); Newton uses them always.
+  - Inextensibility projection: not built. A hard length constraint
+    changes the model (EA = infinity instead of the given EA), and the
+    existing exact constraint machinery is dense (K x 3N), so a cable net
+    with thousands of edges would pay for it every step. Newton below
+    solves the stiff chain at its real EA instead.
+  - Newton / implicit steps: `formrelax/newton.py`, `relax(method=...)`.
+    Pseudo-transient continuation (Kelley and Keyes 1998): solve
+    `(M / tau - J) dx = R` with the block masses as `M`; small `tau` is a
+    short overdamped step (so it heads for the stable equilibrium DR
+    finds), `tau` starts at 1e3 and grows at least 4x per accepted step
+    (switched evolution relaxation), so it becomes Newton. A step must
+    lower the residual norm weighted by inverse masses (plain residual
+    norm let the stiff axial forces dominate: the chain stalled, the
+    MeshPart bubble wandered); backtracking 1, 1/2, 1/4, 1/8, then tau/4;
+    13 failures in a row hand over to DR.
+    Jacobian: analytic for `LengthGoal`, `CableGoal`, `AnchorGoal`,
+    `SlidingAnchorGoal` (soft), loads (zero) and `VolumeGoal` (cross
+    product Hessian blocks plus the rank one gas term, kept as a low rank
+    border); everything else (`MembraneGoal`, `CSTMembraneGoal`,
+    `PressureGoal`) by central differences over `Goal.stencil()` with a
+    distance-2 colouring (one force evaluation per colour and axis).
+    Fixed particles drop out, exact sliding particles keep their allowed
+    directions, held volumes are Lagrange rows; dense borders (volume
+    gradient, low rank) go into a Schur complement so the sparse LU only
+    sees the sparse part (a bordered SuperLU solve with the six dense
+    rigid rows took 1.7 s per step on 2562 vertices; Schur: 0.3 s).
+    Free floating bodies: six rigid rows (force columns `m g`, as in the
+    DR rigid mode removal), `J + 1e-8 diag` factorised and refined against
+    the exact system. Supported bodies that can still move rigidly (a cut
+    sliding on its mirror plane) get the rigid motions the supports allow
+    as gauge rows, except rotations when a goal's forces do not turn with
+    the body (`Goal.turns_with_body = False` for loads and gravity: a
+    chain hanging from two anchors can swing about their axis, but that
+    swing is real and stiff; gauging it away stalled the chain).
+    Solves: scipy sparse LU when installed (scipy stays optional), else
+    dense numpy up to `DENSE_LIMIT` = 3000 unknowns.
+    `method="auto"` (new default): Newton when scipy is there or the
+    problem has at most `AUTO_DENSE_LIMIT` = 1000 unknowns, else DR.
+    FreeCAD 1.1.4 (flatpak) and Blender 5.2.5 (snap) have numpy but no
+    scipy, so there small problems get dense Newton and larger ones DR.
+    Tried and dropped: plain damped Newton with a residual norm line
+    search from the start (chain 214 iterations, but from a cube start the
+    MeshPart bubble wandered and a film bubble on a plane ended in a
+    different, folded equilibrium); gating Newton until DR had cut the
+    residual 100x (fine for bubbles, chain back to 82k iterations);
+    pinning six coordinates instead of rigid rows (bubble needed 62
+    steps instead of 5, the dropped equations matter away from equilibrium).
+  - Results, DR -> auto (scipy installed; residual reached by auto is
+    usually 1e-15, far below `tol`):
+
+    | case | nodes | DR iterations, time | auto iterations (Newton steps), time |
+    |---|---|---|---|
+    | chain 50 links, EA 1e4 | 51 | 31 472, 2.06 s | 50 (46), 0.18 s |
+    | chain 100 links, EA 1e5 | 101 | 231 978, 19.2 s | 758 (386), 1.80 s |
+    | stiff cable net 21x21 | 441 | 997, 0.18 s | 3, 0.02 s |
+    | MeshPart box bubble | 356 | 2449, 4.74 s | 18, 1.14 s |
+    | cube -> sphere bubble | 642 | 266, 0.74 s | 5, 0.55 s |
+    | cube -> sphere bubble | 2562 | 426, 3.43 s | 5, 2.61 s |
+    | gas bubble | 642 | 452, 0.79 s | 5, 0.48 s |
+    | Scherk membrane 33x33 | 1089 | 501, 0.67 s | 5, 0.53 s |
+    | Scherk membrane 65x65 | 4225 | 931, 3.92 s | 6, 1.76 s |
+    | pressurised membrane 41x41 | 1681 | 716, 1.46 s | 5, 0.82 s |
+    | CST cushion 21x21 | 441 | 3043, 3.31 s | 8, 0.53 s |
+
+    Without scipy (dense): chain 100 links 3.75 s, MeshPart bubble 6.7 s
+    (DR 4.7 s), 642 bubble 3.7 s (DR 0.7 s): hence the 1000 unknown limit
+    for `auto`.
+  - Same answers: the whole suite also runs with Newton forced
+    (`FORMRELAX_TEST_METHOD=newton pytest`, a conftest switch) and with DR
+    forced (`=dr`); all pass. Under Newton it needed one change: the free
+    floating full balloon in the half balloon comparison ends turned by
+    0.13 degrees (same shape to 4e-11), since a free body's placement is
+    a gauge; the test now places the shapes alike before comparing when
+    Newton ran. The stiff chain: DR and Newton both within 5e-8 of a
+    1e-12 Newton reference (DR's tol of 3e-8 leaves 1.4e-8 in the soft
+    sag mode).
+  - New tests (`tests/test_newton.py`, 13): analytic Jacobians and the
+    volume constraint Hessian vs finite differences, the coloured FD
+    Jacobian vs a dense FD one, chain DR vs Newton, dense vs scipy, auto
+    without scipy (monkeypatched) using dense Newton on small and DR on
+    large problems, the sliding bubble gauge, block vs scalar masses.
+  - GPU (per the cross project "Compute fallback" note): `bench/gpu_spring.py`
+    runs one DR iteration of a spring net as a WGSL kernel (one node per
+    invocation, CSR gather, no atomics) through wgpu 0.33.0 in a
+    gitignored `.venv`, on Mesa lavapipe (`VK_DRIVER_FILES=.../lvp_icd.json`,
+    llvmpipe, 24 threads), against the float64 numpy iteration:
+
+    | nodes | numpy f64 | lavapipe, 100 its per submit | lavapipe, synced per iteration |
+    |---|---|---|---|
+    | 256 | 95 us | 51 us | 186 us |
+    | 1 024 | 250 us | 65 us | 197 us |
+    | 4 096 | 905 us | 72 us | 247 us |
+    | 16 384 | 3.9 ms | 108 us | 284 us |
+    | 65 536 | 16 ms | 322 us | 483 us |
+
+    Kinetic damping needs the kinetic energy on the host every iteration
+    (the synced column) unless the reset logic moves to the GPU too. Not
+    adopted: WGSL has no float64, so a GPU DR stalls far above the
+    1e-10 tolerances the tests use and would still need a float64 finish;
+    only the spring kernel exists (membrane, CST, volume constraint and
+    the rigid removal would all need porting); and at the sizes form
+    finding uses (hundreds to a few thousand nodes) Newton already
+    converges in 5 to 8 steps, e.g. Scherk 65x65 (4225 nodes) in 1.76 s
+    to 6.5e-16, where even an ideal synced GPU DR at 250 us/iteration x
+    931 iterations = 0.23 s would reach float32 accuracy only. Worth
+    revisiting only for meshes of 50k+ nodes. (The RX 9070 showed up only
+    as an OpenGL adapter to wgpu here; not used, other agents had it.)
+- `formrelax/model.py` (new): `build_system` / `relax_arrays` moved here
+  from the FreeCAD adapter, host independent, shared with the Blender
+  adapter; `formrelax_freecad` re-exports them (FreeCAD checks unchanged,
+  all passed again). `relax_arrays` takes `method` and `callback`.

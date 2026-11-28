@@ -1,0 +1,178 @@
+"""Newton (pseudo-transient) steps and block masses.
+
+The equilibrium must not depend on the method: every path stops on the
+same residual test. What changes is the cost, measured in bench/run.py
+and recorded in CLAUDE.md.
+"""
+
+import numpy as np
+import pytest
+
+import formrelax as fr
+from formrelax import newton as nw
+
+
+def _fd_jacobian(goal, x, h=1e-6):
+    n = len(x)
+    J = np.zeros((3 * n, 3 * n))
+    for k in range(3 * n):
+        xp, xm = x.copy(), x.copy()
+        xp.reshape(-1)[k] += h
+        xm.reshape(-1)[k] -= h
+        fp, fm = np.zeros_like(x), np.zeros_like(x)
+        goal.accumulate(xp, fp, np.zeros(n))
+        goal.accumulate(xm, fm, np.zeros(n))
+        J[:, k] = (fp - fm).reshape(-1) / (2 * h)
+    return J
+
+
+def _dense(coo, n):
+    J = np.zeros((3 * n, 3 * n))
+    np.add.at(J, (coo[0], coo[1]), coo[2])
+    for u, w in (coo[3] if len(coo) > 3 else []):
+        J += np.outer(u, w)
+    return J
+
+
+def _sphere(levels=1, seed=0):
+    p, f = fr.mesh.icosphere(levels)
+    rng = np.random.default_rng(seed)
+    return p * (1 + 0.1 * rng.uniform(-1, 1, (len(p), 1))), f
+
+
+@pytest.mark.parametrize("make", [
+    lambda x, f, e: fr.LengthGoal(e, rest_lengths=0.8 * np.linalg.norm(x[e[:, 1]] - x[e[:, 0]], axis=1),
+                                  stiffness=np.linspace(1, 3, len(e))),
+    lambda x, f, e: fr.LengthGoal(e, rest_lengths=1.0, stiffness=2.0, tension_only=True),
+    lambda x, f, e: fr.CableGoal(e, tension=np.linspace(0.5, 2, len(e))),
+    lambda x, f, e: fr.AnchorGoal([0, 3], x[[0, 3]] + 0.1, strength=[2.0, 5.0]),
+    lambda x, f, e: fr.SlidingAnchorGoal([1, 2], "plane", (0, 0, 1), strength=3.0),
+    lambda x, f, e: fr.VolumeGoal(f, "gas", volume=5.0, pressure=1.5, gamma=1.4, ambient=0.2),
+])
+def test_analytic_jacobians_match_finite_differences(make):
+    x, f = _sphere()
+    e = fr.mesh.edges_from_faces(f)
+    goal = make(x, f, e)
+    goal.bind(fr.ParticleSystem(x))
+    Ja = _dense(goal.jacobian(x), len(x))
+    Jf = _fd_jacobian(goal, x)
+    assert np.abs(Ja - Jf).max() < 1e-7 * max(1.0, np.abs(Jf).max())
+
+
+def test_volume_constraint_hessian_matches_finite_differences():
+    x, f = _sphere()
+    g = fr.VolumeGoal(f, "constant")
+    g.bind(fr.ParticleSystem(x))
+    lam = np.array([0.7])
+    H = _dense(g.constraint_hessian(x, lam), len(x))
+    h = 1e-6
+    Hf = np.zeros_like(H)
+    for k in range(H.shape[0]):
+        xp, xm = x.copy(), x.copy()
+        xp.reshape(-1)[k] += h
+        xm.reshape(-1)[k] -= h
+        Hf[:, k] = 0.7 * (g.constraint(xp)[1][0] - g.constraint(xm)[1][0]).reshape(-1) / (2 * h)
+    assert np.abs(H - Hf).max() < 1e-8
+
+
+def test_colored_finite_difference_jacobian_matches_dense():
+    x, f = _sphere()
+    goals = [fr.MembraneGoal(f, 1.3), fr.PressureGoal(f, 0.4)]
+    for g in goals:
+        g.bind(fr.ParticleSystem(x))
+    plan = nw._FDPlan(goals, len(x))
+    assert plan.ncolours < len(x) // 2  # the colouring actually groups particles
+    J = _dense(plan.coo(x, 1e-6), len(x))
+    Jf = sum(_fd_jacobian(g, x) for g in goals)
+    assert np.abs(J - Jf).max() < 1e-6
+
+
+def _chain(n, ea_ratio):
+    s, L0 = 3.0, 3.0 / n
+    t = np.linspace(0.0, 1.0, n + 1)
+    pts = np.column_stack([-1 + 2 * t, np.zeros(n + 1), -0.5 * np.sin(np.pi * t)])
+    edges = np.column_stack([np.arange(n), np.arange(1, n + 1)])
+    sys_ = fr.ParticleSystem(pts)
+    sys_.add(fr.LengthGoal(edges, L0, ea_ratio * s / L0), fr.AnchorGoal([0, n]),
+             fr.LoadGoal(np.arange(1, n), (0, 0, -L0)))
+    return sys_
+
+
+def test_stiff_chain_newton_matches_dynamic_relaxation():
+    """50 links at EA = 1e4 x weight: 31k DR iterations against about 50 Newton ones."""
+    dr = fr.relax(_chain(50, 1e4), tol=3e-8, max_iter=100_000, method="dr")
+    nt = fr.relax(_chain(50, 1e4), tol=3e-8, method="newton")
+    print(f"\nchain 50 links EA 1e4: DR {dr.iterations} iterations, Newton {nt.iterations} "
+          f"({nt.newton_steps} steps), max difference {np.abs(dr.positions - nt.positions).max():.1e}")
+    assert dr.converged and nt.converged
+    assert nt.iterations * 50 < dr.iterations
+    # Both are equilibria to tol = 3e-8; the chain's softest mode makes that
+    # a position difference of order 1e-8 (measured 1.4e-8). Against a tight
+    # Newton reference, each is within that.
+    ref = fr.relax(_chain(50, 1e4), tol=1e-12, method="newton").positions
+    assert np.abs(dr.positions - ref).max() < 5e-8 and np.abs(nt.positions - ref).max() < 5e-8
+
+
+def test_dense_and_sparse_newton_agree():
+    pytest.importorskip("scipy")
+    x, f = _sphere()
+    out = []
+    for solver in ("dense", "scipy"):
+        s = fr.ParticleSystem(x)
+        s.add(fr.MembraneGoal(f, 1.0), fr.VolumeGoal(f, "constant"))
+        r = fr.relax(s, tol=1e-12, method="newton", linear_solver=solver)
+        assert r.converged and r.newton_steps > 0
+        out.append(r)
+    assert np.abs(out[0].positions - out[1].positions).max() < 1e-9
+
+
+def test_auto_without_scipy_uses_dense_newton_for_small_problems(monkeypatch):
+    monkeypatch.setattr(nw, "_sp", None)
+    monkeypatch.setattr(nw, "_spla", None)
+    assert not nw.have_scipy()
+    r = fr.relax(_chain(30, 1e3), tol=1e-8, method="auto")
+    assert r.converged and r.newton_steps > 0
+    # a large problem without scipy falls back to dynamic relaxation
+    pts, _ = fr.grid(25, 25)
+    f = fr.mesh.grid_faces(25, 25)
+    s = fr.ParticleSystem(pts)
+    s.add(fr.MembraneGoal(f, 1.0), fr.PressureGoal(f, 0.1), fr.AnchorGoal(fr.mesh.boundary_vertices(f)))
+    r2 = fr.relax(s, tol=1e-9, method="auto")
+    assert r2.converged and r2.newton_steps == 0
+
+
+def test_free_rigid_motions_of_a_supported_body_are_gauged():
+    """A film whose edge slides on a plane can still slide and turn in it."""
+    p, f = fr.mesh.icosphere(2)
+    keep = p[:, 2] > -1e-9
+    idx = -np.ones(len(p), int)
+    idx[keep] = np.arange(keep.sum())
+    f2 = idx[f[np.all(keep[f], axis=1)]]
+    x0 = p[keep].copy()
+    bnd = fr.mesh.boundary_vertices(f2)
+    x0[bnd, 2] = 0.0
+    s = fr.ParticleSystem(x0)
+    g = fr.VolumeGoal(f2, "constant")
+    s.add(fr.MembraneGoal(f2, 1.0), g, fr.SlidingAnchorGoal(bnd, "plane", (0, 0, 1)))
+    r = fr.relax(s, tol=1e-10, method="newton")
+    assert r.converged and r.newton_steps < 30
+    # no drift of the free in-plane motions: centred where it started
+    assert np.abs(r.positions[:, :2].mean(axis=0) - x0[:, :2].mean(axis=0)).max() < 1e-6
+
+
+def test_block_masses_reach_the_same_equilibrium_faster():
+    n = 15
+    pts, edges = fr.grid(n, n)
+    ij = np.arange(n * n).reshape(n, n)
+    bnd = np.unique(np.concatenate([ij[0], ij[-1], ij[:, 0], ij[:, -1]]))
+    h = 1.0 / (n - 1)
+    out = {}
+    for mode in ("scalar", "block"):
+        s = fr.ParticleSystem(pts)
+        s.add(fr.LengthGoal(edges, 0.98 * h, 1e4 / h, tension_only=True), fr.AnchorGoal(bnd),
+              fr.LoadGoal(np.setdiff1d(np.arange(n * n), bnd), (0, 0, -h * h)))
+        out[mode] = fr.relax(s, tol=1e-10, method="dr", masses=mode)
+        assert out[mode].converged
+    print(f"\nstiff net 15x15: scalar masses {out['scalar'].iterations}, block {out['block'].iterations} iterations")
+    assert out["block"].iterations * 3 < out["scalar"].iterations
+    assert np.abs(out["block"].positions - out["scalar"].positions).max() < 1e-9

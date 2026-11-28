@@ -87,6 +87,16 @@ class SlidingAnchorGoal(Goal):
         scatter_add(force, self.indices, self.strength[:, None] * self._offsets(x))
         scatter_add(stiffness, self.indices, self.strength)
 
+    def jacobian(self, x):
+        from ..newton import block_coo
+        if self.strength is None:
+            return np.zeros(0, np.intp), np.zeros(0, np.intp), np.zeros(0)
+        B = self.strength[:, None, None] * (self.projectors() - np.eye(3))
+        return block_coo(self.indices, self.indices, B)
+
+    def stencil(self):
+        return self.indices[:, None]
+
     def energy(self, x):
         if self.strength is None:
             return 0.0

@@ -76,6 +76,9 @@ class PressureGoal(Goal):
             scatter_add(force, self.faces[:, k], fv)
             scatter_add(stiffness, self.faces[:, k], s)
 
+    def stencil(self):
+        return self.faces
+
     def energy(self, x):
         a, b, c = x[self.faces[:, 0]], x[self.faces[:, 1]], x[self.faces[:, 2]]
         return float(-np.sum(self.pressure * np.einsum("ij,ij->i", a, np.cross(b, c))) / 6.0)
