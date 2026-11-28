@@ -218,3 +218,80 @@ Done, tested, committed locally (not pushed). 37 pytest tests, about 6 s.
     cotangent or area-based membrane goal would make it mesh independent.
   - No constant-volume or gas-law pressure yet (pressure is constant).
   - Next: step 5 (Blender, optional) or a membrane (CST) goal.
+
+### Triangle membranes (2026-11-28)
+
+Done, tested, committed locally (not pushed). 50 pytest tests, about 21 s.
+Fixes the open point above: results no longer depend on the triangulation.
+
+- `MembraneGoal(faces, tension, tangential=1.0)` (`formrelax/goals/membrane.py`):
+  uniform isotropic surface tension. Area gradient per triangle
+  `F_a = sigma/2 (c - b) x n` (vectorised). Stiffness bound derived in the
+  docstring, `sigma/2 (2 + l_a * perimeter / 2A)` per vertex; a finite
+  difference Jacobian test shows it is a true bound (row sums 0.4 to 0.5
+  of it).
+  - The plain area gradient (`tangential=None`, the same per-triangle
+    formula as Kangaroo's SoapFilm goal) has no tangential stiffness:
+    on a Scherk patch vertices slid a full grid spacing, triangles
+    collapsed and 17x17 did not converge in 20 000 iterations. Default:
+    apply only the normal component of the membrane force (area weighted
+    vertex normals), plus the tangent-plane part of a force density net
+    (`tangential * sigma` per edge) for mesh control. Kangaroo pairs
+    SoapFilm with a TangentialSmooth goal (umbrella Laplacian projected to
+    the tangent plane), the same idea, but adds the full film force too.
+    The shape is set by the normal balance only (discrete `H = 0`, or
+    `2 H sigma = p` with pressure). Not an energy gradient any more.
+- `CSTMembraneGoal(faces, young, poisson, thickness, prestress, reference)`
+  (`formrelax/goals/cst.py`): St. Venant-Kirchhoff plane stress triangles
+  (Green strain, exact large rotations), optional isotropic prestress.
+  Energy gradient and stiffness bound checked by finite differences;
+  rigid motions give zero force (1e-13).
+- Measured (tests/test_membrane.py; "random" = jittered grid with random
+  diagonals, or Delaunay of uniform random points):
+  - Scherk surface on |x|,|y| <= 1, normal distance: regular 8.0e-4,
+    2.2e-4, 5.6e-5 at 9, 17, 33 (ratios 3.70, 3.86: O(h^2)); random
+    2.3e-3, 5.4e-4 (ratio 4.2). A force density net on the same boundary
+    sits 2.8e-2 off (it is not a minimal surface).
+  - catenoid, rings R = 1 at z = +-0.5 (c = 0.848338): radial error
+    8.1e-3, 1.9e-3, 4.8e-4 (ratios 4.19, 4.04); random 2.4e-2, 7.1e-3
+    (ratio 3.4). At H/R = 0.62 (critical 0.6627) it takes the stable
+    branch (5.8e-3). At H/R = 0.70 no catenoid exists; the film pinches
+    to radius 0.000 and the solver reports no convergence.
+  - pressurised square vs the Poisson series (max error / max w over all
+    vertices): grid 7.8e-3, 2.0e-3 (ratio 3.97); random Delaunay 2.3e-2,
+    7.1e-3, 2.1e-3 at 11, 21, 41 points per side (ratios 3.3, 3.35, about
+    O(h^1.75) on fresh random meshes per level). The old edge net on the
+    21 Delaunay mesh: 47 % off. The tangential net also improves the
+    Delaunay mesh: min triangle quality 0.03 to 0.31.
+  - CST uniaxial stretch to 1.2 on a random Delaunay strip: exact SVK
+    closed form to 4e-11.
+  - CST inflated clamped disc, p a / E t = 1e-4, dead vertical load, vs
+    Hencky (coefficient 0.65344 for nu = 0.3, computed by shooting on the
+    Foeppl-von Karman equations with scipy): 7.8e-3, 2.2e-3 (ratio 3.57).
+- FreeCAD adapter: `model="auto" | "membrane" | "force_density" | "spring"`
+  (`edge_model` still accepted). Auto = membrane when the mesh has a
+  boundary and all of it is held (anchors, or exact sliding supports in
+  `extra_goals`), else force density (a soap film with a free edge, or
+  only corners held, has no equilibrium). Part faces are now meshed with
+  MeshPart Mefisto, `max_length="auto"` (bbox diagonal / 30); `None` keeps
+  the old OCC tessellation. Macro has `MODEL` and `MAX_LENGTH`.
+- FreeCAD checks (run_freecad_tests.sh, all passed; native half moved to
+  `hosts/freecad/tests/native_check.py`):
+  - pillow 11x11, p = 0.2, Poisson centre 0.01474: edge net 0.00778
+    (-47 %), membrane 0.01463 (-0.7 %, the h^2 discretisation error).
+    Irregular Mefisto mesh of the square (262 points): edge net 0.00854
+    (-42 %), membrane 0.01468 (-0.4 %).
+  - Part-face hypar: the earlier 0.024 was mostly the OCC tessellation,
+    which keeps straight edges as single segments (4 boundary vertices,
+    slivers). Against the true minimal surface on that boundary (65x65
+    membrane reference, 7.7e-6 from 33x33; it differs from the hypar by
+    2.4e-3): OCC mesh, edge net 2.6e-2, membrane 2.0e-2; Mefisto mesh
+    (972 points), edge net 3.6e-3, membrane 5.8e-5.
+- Open points:
+  - Constant pressure on a closed soap film (bubble) is unstable; needs a
+    volume or gas-law goal.
+  - Pure prestress membranes cannot carry a free edge; edge cables
+    (LengthGoal on the boundary) would fix that, untested so far.
+  - CST: no wrinkling (tension field) model, so compressed regions are
+    not physical; DR on a flat unstressed sheet is slow (no out of plane
+    stiffness until it stretches).

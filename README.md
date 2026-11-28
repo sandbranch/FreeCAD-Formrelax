@@ -7,8 +7,9 @@ nets, tensioned membranes. It never imports FreeCAD or Blender; host
 adapters live in the projects that use it.
 
 Status: early. The data model, the solver and the `LengthGoal`,
-`AnchorGoal`, `SlidingAnchorGoal`, `LoadGoal`, `GravityGoal` and
-`PressureGoal` goals exist and are tested against analytical results. A
+`AnchorGoal`, `SlidingAnchorGoal`, `LoadGoal`, `GravityGoal`,
+`PressureGoal`, `MembraneGoal` (soap film) and `CSTMembraneGoal`
+(elastic membrane) goals exist and are tested against analytical results. A
 FreeCAD adapter and macro live in `hosts/freecad/`. See `CLAUDE.md` for
 the plan.
 
@@ -82,13 +83,60 @@ w = fr.relax(net, tol=1e-14).positions[:, 2]
 print(w.max())   # 7.353e-4; small-deflection theory gives 0.0737 p a^2 / T = 7.367e-4
 ```
 
+## Example: a soap film between two rings (catenoid)
+
+```python
+import numpy as np
+import formrelax as fr
+
+nt, nz, H = 32, 17, 0.5                       # rings of radius 1 at z = +-0.5
+T, Z = np.meshgrid(2 * np.pi * np.arange(nt) / nt, np.linspace(-H, H, nz))
+points = np.column_stack([np.cos(T).ravel(), np.sin(T).ravel(), Z.ravel()])
+idx = np.arange(nt * nz).reshape(nz, nt)
+nxt = np.roll(idx, -1, axis=1)
+a, b, c, d = idx[:-1].ravel(), nxt[:-1].ravel(), idx[1:].ravel(), nxt[1:].ravel()
+faces = np.vstack([np.column_stack([a, b, d]), np.column_stack([a, d, c])])
+
+film = fr.ParticleSystem(points)
+film.add(fr.MembraneGoal(faces, tension=1.0), fr.AnchorGoal(np.r_[idx[0], idx[-1]]))
+x = fr.relax(film, tol=1e-10).positions
+print(np.hypot(x[:, 0], x[:, 1]).min())   # 0.8464; r = c cosh(z/c) gives c = 0.8483
+```
+
+Pulling the rings further apart than about 0.6627 radii (`H` above 0.6627
+here) leaves no catenoid: the film pinches off and the solver reports no
+convergence.
+
+## Edge springs or triangles?
+
+A net of edge springs (`LengthGoal`) is a cable net: its effective
+membrane tension depends on how the surface is triangulated (diagonals
+make it stiffer, irregular meshes make it anisotropic). Measured: a
+pressurised square with diagonals deflects about half as much as theory
+says, and changes with the diagonal pattern. For a fabric or soap film
+use the triangle goals, whose result does not depend on the mesh:
+
+- `MembraneGoal(faces, tension, tangential=1.0)`: uniform isotropic surface
+  tension (a soap film, or a fabric's prestress). The shape comes from
+  the normal part of the triangle area gradient; a tangent-plane-only
+  force density net keeps the vertices spread over the surface (the pure
+  area gradient lets triangles collapse). `tangential=None` gives the
+  plain area gradient. Needs the whole boundary held.
+- `CSTMembraneGoal(faces, young, poisson, thickness, prestress=0, reference=None)`:
+  linear elastic (St. Venant-Kirchhoff) plane stress triangles with a
+  reference shape, for stretch under load.
+
 ## FreeCAD
 
 `hosts/freecad/formrelax_freecad.py` reads a `Mesh::Feature` (or a Part
-face, tessellated) into arrays, makes every unique mesh edge a
-`LengthGoal`, anchors the boundary (or chosen vertices, or the vertices
-nearest given points, moved to those points), optionally adds pressure,
-relaxes and writes a new `Mesh::Feature`. It adds the repository to
+face, meshed with MeshPart) into arrays, anchors the boundary (or chosen
+vertices, or the vertices nearest given points, moved to those points),
+optionally adds pressure, relaxes and writes a new `Mesh::Feature`. The
+`model` argument picks the surface model: `"membrane"` (a `MembraneGoal`,
+mesh independent), `"force_density"` or `"spring"` (one `LengthGoal` per
+edge). The default `"auto"` uses the membrane when the whole boundary is
+held and the force density net otherwise (a soap film with a free edge
+has no equilibrium). It adds the repository to
 `sys.path` itself, so nothing needs installing into FreeCAD; it works
 with FreeCAD 1.1.4's bundled numpy 2.4.4.
 
@@ -125,6 +173,8 @@ check (flatpak `org.freecad.FreeCAD`).
     symmetry planes (give members lying in the plane half stiffness).
   - `PressureGoal(faces, pressure)`: `p * area * normal` per triangle, a
     third to each vertex; positive pushes along the right-hand normal.
+  - `MembraneGoal(faces, tension=1.0, tangential=1.0)` and
+    `CSTMembraneGoal(...)`: see "Edge springs or triangles?" above.
   - `LoadGoal(indices, forces)` and `GravityGoal(g)` for external loads.
 - `relax(system, tol=1e-8, max_iter=100000, ...)` runs dynamic relaxation
   with kinetic damping and returns a `Result` (positions, converged,
@@ -141,9 +191,18 @@ check (flatpak `org.freecad.FreeCAD`).
 Dynamic relaxation gives a physically plausible equilibrium shape for the
 goals you specify, not certified structural analysis. Uniform force
 density springs give a hypar on a hypar boundary, which is close to but
-not the same as a true minimal surface.
+not the same as a true minimal surface (on a unit square with corners
+0.5 up and down they differ by 2.4e-3); `MembraneGoal` finds the minimal
+surface.
 
 ## References
+
+- U. Pinkall and K. Polthier, "Computing discrete minimal surfaces and
+  their conjugates", Experimental Mathematics 2(1), 1993 (the cotangent
+  form of the triangle area gradient).
+- H. Hencky, "Ueber den Spannungszustand in kreisrunden Platten mit
+  verschwindender Biegungssteifigkeit", 1915 (inflated clamped disc; the
+  tests recompute its coefficient by shooting: 0.6534 for nu = 0.3).
 
 - M. R. Barnes, "Form finding and analysis of tension structures by
   dynamic relaxation", International Journal of Space Structures 14(2),

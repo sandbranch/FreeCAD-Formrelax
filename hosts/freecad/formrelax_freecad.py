@@ -2,8 +2,10 @@
 
 Reads a FreeCAD mesh (a ``Mesh::Feature`` or a ``Mesh.Mesh``) or a Part
 shape (tessellated) into plain arrays, builds a FormRelax
-:class:`~formrelax.core.ParticleSystem` from it (each unique mesh edge a
-``LengthGoal``, boundary or chosen vertices anchored, optional pressure),
+:class:`~formrelax.core.ParticleSystem` from it (a triangle based
+``MembraneGoal`` when the whole boundary is held, otherwise each unique
+mesh edge a ``LengthGoal``; boundary or chosen vertices anchored,
+optional pressure),
 relaxes it and writes the result back as a new ``Mesh::Feature``.
 
 This file lives outside the ``formrelax`` package on purpose: FormRelax
@@ -38,7 +40,8 @@ import numpy as np  # noqa: E402
 
 import formrelax as fr  # noqa: E402
 
-EDGE_MODELS = ("force_density", "spring")
+MODELS = ("auto", "membrane", "force_density", "spring")
+EDGE_MODELS = MODELS[2:]  # kept for older callers
 
 
 # ---------------------------------------------------------------------------
@@ -55,22 +58,40 @@ def mesh_to_arrays(mesh):
     return points, faces
 
 
-def shape_to_arrays(shape, tolerance=0.1, weld=1e-7):
-    """Tessellate a Part shape (a face, shell or solid) into welded arrays.
+def shape_to_arrays(shape, tolerance=0.1, weld=1e-7, max_length=None):
+    """Mesh a Part shape (a face, shell or solid) into welded arrays.
 
-    Faces are tessellated separately by OpenCASCADE, so points on shared
-    edges are duplicated; they are welded with tolerance ``weld``.
+    ``max_length`` (a length) uses MeshPart's Mefisto mesher, which gives
+    triangles of roughly that size everywhere, edges included. Without it
+    the shape is tessellated face by face with OpenCASCADE's display
+    tessellation (``tolerance`` is its deflection), which only refines
+    where the surface curves: a straight edge stays a single segment, so a
+    ruled surface gets long sliver triangles along its straight edges.
+    Points shared between faces are welded with tolerance ``weld``.
     """
     if hasattr(shape, "Shape"):
         shape = shape.Shape
-    all_p, all_f, offset = [], [], 0
-    for face in shape.Faces:
-        pts, tris = face.tessellate(tolerance)
-        if not tris:
-            continue
-        all_p.append(np.array([[p.x, p.y, p.z] for p in pts], dtype=float))
-        all_f.append(np.array(tris, dtype=np.intp) + offset)
-        offset += len(pts)
+    if max_length is not None:
+        import MeshPart
+
+        all_p, all_f, offset = [], [], 0
+        for face in shape.Faces:
+            m = MeshPart.meshFromShape(Shape=face, MaxLength=float(max_length))
+            pts, tris = m.Topology
+            if not tris:
+                continue
+            all_p.append(np.array([[p.x, p.y, p.z] for p in pts], dtype=float))
+            all_f.append(np.array(tris, dtype=np.intp) + offset)
+            offset += len(pts)
+    else:
+        all_p, all_f, offset = [], [], 0
+        for face in shape.Faces:
+            pts, tris = face.tessellate(tolerance)
+            if not tris:
+                continue
+            all_p.append(np.array([[p.x, p.y, p.z] for p in pts], dtype=float))
+            all_f.append(np.array(tris, dtype=np.intp) + offset)
+            offset += len(pts)
     if not all_p:
         raise ValueError("shape produced no triangles")
     return fr.mesh.merge_duplicate_points(np.vstack(all_p), np.vstack(all_f), tol=weld)
@@ -94,11 +115,13 @@ def build_system(
     faces,
     anchors="boundary",
     anchor_points=None,
-    edge_model="force_density",
+    model="auto",
     stiffness=1.0,
     rest_factor=1.0,
     pressure=None,
     extra_goals=(),
+    edge_model=None,
+    tangential=1.0,
 ):
     """Make a ParticleSystem from a triangle mesh.
 
@@ -112,29 +135,48 @@ def build_system(
         Extra anchors given by position: the nearest mesh vertex to each
         point is anchored *at that point* (so you can lift a corner by
         giving a point above it). Combined with ``anchors``.
-    edge_model : ``"force_density"`` or ``"spring"``
+    model : ``"auto"``, ``"membrane"``, ``"force_density"`` or ``"spring"``
+        ``"membrane"``: a :class:`~formrelax.goals.MembraneGoal`, uniform
+        surface tension ``stiffness`` on the triangles (a soap film). The
+        shape does not depend on the triangulation. It needs the whole
+        boundary held: a soap film with a free edge has no equilibrium (it
+        shrinks away).
         ``"force_density"``: every edge a zero-rest-length spring with
-        force density ``stiffness`` (tension proportional to length; the
-        classic form finding net, giving minimal-surface-like shapes).
+        force density ``stiffness`` (the classic form finding cable net;
+        with diagonals and irregular meshes the effective tension depends
+        on the triangulation).
         ``"spring"``: linear springs with rest length ``rest_factor`` times
         the starting edge length (``rest_factor < 1`` prestresses).
+        ``"auto"`` (default): ``"membrane"`` if the mesh has a boundary and
+        every boundary vertex is held (anchored, or on an exact sliding
+        support from ``extra_goals``), else ``"force_density"``.
     stiffness : float
+        Surface tension (membrane), force density or spring stiffness.
     pressure : float, optional
         Adds a :class:`~formrelax.goals.PressureGoal` on all faces
         (positive pushes along the faces' right-hand normals).
     extra_goals : iterable of Goal
         Anything else (loads, sliding anchors, ...).
+    edge_model : str, optional
+        Older name for ``model``; overrides it when given.
+    tangential : float
+        Membrane only: strength of the tangential mesh control (see
+        :class:`~formrelax.goals.MembraneGoal`).
 
     Returns
     -------
     system, info
-        ``info`` has ``edges``, ``anchor_indices`` and ``anchor_targets``.
+        ``info`` has ``edges``, ``anchor_indices``, ``anchor_targets`` and
+        ``model`` (the model actually used).
     """
     points = np.asarray(points, dtype=float).reshape(-1, 3)
     faces = np.asarray(faces, dtype=np.intp).reshape(-1, 3)
-    if edge_model not in EDGE_MODELS:
-        raise ValueError(f"edge_model must be one of {EDGE_MODELS}")
+    if edge_model is not None:
+        model = edge_model
+    if model not in MODELS:
+        raise ValueError(f"model must be one of {MODELS}")
     edges = fr.mesh.edges_from_faces(faces)
+    extra_goals = list(extra_goals)
 
     idx = np.zeros(0, dtype=np.intp)
     if isinstance(anchors, str):
@@ -153,8 +195,19 @@ def build_system(
         idx = np.concatenate([idx[keep], near])
         targets = np.vstack([targets[keep], q])
 
+    if model == "auto":
+        held = set(idx.tolist())
+        for g in extra_goals:
+            for hook in (g.hard_fixed(), g.hard_projection()):
+                if hook is not None:
+                    held.update(np.asarray(hook[0]).tolist())
+        bnd = fr.mesh.boundary_vertices(faces)
+        model = "membrane" if len(bnd) and set(bnd.tolist()) <= held else "force_density"
+
     system = fr.ParticleSystem(points)
-    if edge_model == "force_density":
+    if model == "membrane":
+        system.add(fr.MembraneGoal(faces, tension=stiffness, tangential=tangential))
+    elif model == "force_density":
         system.add(fr.LengthGoal(edges, rest_lengths=0.0, stiffness=stiffness))
     else:
         rest = rest_factor * np.linalg.norm(points[edges[:, 1]] - points[edges[:, 0]], axis=1)
@@ -164,7 +217,7 @@ def build_system(
     if pressure is not None:
         system.add(fr.PressureGoal(faces, pressure))
     system.add(*extra_goals)
-    return system, {"edges": edges, "anchor_indices": idx, "anchor_targets": targets}
+    return system, {"edges": edges, "anchor_indices": idx, "anchor_targets": targets, "model": model}
 
 
 def relax_arrays(points, faces, tol=1e-9, max_iter=100_000, **build_kwargs):
@@ -173,9 +226,9 @@ def relax_arrays(points, faces, tol=1e-9, max_iter=100_000, **build_kwargs):
     if not len(info["anchor_indices"]) and not any(
         g.hard_fixed() or g.hard_projection() for g in system.goals
     ):
-        # Without supports a force density net collapses to a point.
-        if build_kwargs.get("edge_model", "force_density") == "force_density":
-            raise ValueError("nothing is anchored; a force density net would collapse")
+        # Without supports a force density net or a soap film collapses to a point.
+        if info["model"] in ("force_density", "membrane"):
+            raise ValueError(f"nothing is anchored; a {info['model']} model would collapse")
     result = fr.relax(system, tol=tol, max_iter=max_iter)
     return result.positions, result, info
 
@@ -185,17 +238,23 @@ def relax_arrays(points, faces, tol=1e-9, max_iter=100_000, **build_kwargs):
 # ---------------------------------------------------------------------------
 
 def relax_object(obj, name=None, doc=None, tol=1e-9, max_iter=100_000, use_shape=False,
-                 tessellation=0.1, **build_kwargs):
+                 tessellation=0.1, max_length="auto", **build_kwargs):
     """Relax a ``Mesh::Feature`` (or a Part object with ``use_shape=True``).
 
     Creates and returns a new ``Mesh::Feature`` (the input is left alone)
-    together with the solver :class:`~formrelax.solver.Result`. Keyword
+    together with the solver :class:`~formrelax.solver.Result`. Part
+    shapes are meshed with triangles of about ``max_length`` (default
+    ``"auto"``: a thirtieth of the bounding box diagonal; ``None`` uses the
+    OpenCASCADE tessellation with deflection ``tessellation``, see
+    :func:`shape_to_arrays`). Keyword
     arguments go to :func:`build_system` (``anchors``, ``anchor_points``,
-    ``edge_model``, ``stiffness``, ``rest_factor``, ``pressure``,
-    ``extra_goals``).
+    ``model``, ``stiffness``, ``rest_factor``, ``pressure``,
+    ``extra_goals``, ``tangential``).
     """
     if use_shape or not hasattr(obj, "Mesh"):
-        points, faces = shape_to_arrays(obj.Shape, tolerance=tessellation)
+        if max_length == "auto":
+            max_length = obj.Shape.BoundBox.DiagonalLength / 30.0
+        points, faces = shape_to_arrays(obj.Shape, tolerance=tessellation, max_length=max_length)
     else:
         points, faces = mesh_to_arrays(obj.Mesh)
     relaxed, result, _ = relax_arrays(points, faces, tol=tol, max_iter=max_iter, **build_kwargs)

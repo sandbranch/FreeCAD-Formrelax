@@ -61,3 +61,50 @@ def test_unanchored_force_density_refused():
     pts, faces = _grid()
     with pytest.raises(ValueError):
         frc.relax_arrays(pts, faces, anchors=None)
+
+
+def test_auto_model_picks_membrane_only_when_the_boundary_is_held():
+    pts, faces = _grid()
+    _, info = frc.build_system(pts, faces)
+    assert info["model"] == "membrane"
+    _, info = frc.build_system(pts, faces, anchors=None, anchor_points=[(0, 0, 0.5), (1, 1, 0.5)])
+    assert info["model"] == "force_density"
+    n = 7
+    side = np.flatnonzero(np.isclose(pts[:, 1], 0.0))
+    rest = np.setdiff1d(fr.mesh.boundary_vertices(faces), side)
+    _, info = frc.build_system(pts, faces, anchors=rest,
+                               extra_goals=[fr.SlidingAnchorGoal(side, "plane", (0.0, 0.0, 1.0))])
+    assert info["model"] == "membrane" and len(side) == n
+    _, info = frc.build_system(pts, faces, edge_model="spring")
+    assert info["model"] == "spring"
+
+
+def test_membrane_pillow_does_not_depend_on_the_diagonals():
+    """Same grid, two triangulations (one diagonal everywhere / alternating):
+    the edge net's pillow is about half as high and changes with the pattern,
+    the membrane's matches the Poisson value either way."""
+    n, p = 21, 0.2
+    pts, _ = fr.grid(n, n)
+    faces = fr.mesh.grid_faces(n, n)
+    idx = np.arange(n * n).reshape(n, n)
+    a, b, c, d = idx[:-1, :-1], idx[:-1, 1:], idx[1:, :-1], idx[1:, 1:]
+    alt = ((np.arange(n - 1)[:, None] + np.arange(n - 1)[None, :]) % 2 == 1).ravel()
+    a, b, c, d = a.ravel(), b.ravel(), c.ravel(), d.ravel()
+    faces2 = np.vstack([np.where(alt[:, None], np.column_stack([a, b, c]), np.column_stack([a, b, d])),
+                        np.where(alt[:, None], np.column_stack([b, d, c]), np.column_stack([a, d, c]))])
+    centre = (n * n) // 2
+    h = {}
+    for model in ("membrane", "force_density"):
+        for name, f in (("one", faces), ("alt", faces2)):
+            x, r, info = frc.relax_arrays(pts, f, model=model, pressure=p, tol=1e-12)
+            assert r.converged and info["model"] == model
+            h[model, name] = x[centre, 2]
+    series = 0.0737 * p  # 0.0737 p a^2 / T, small deflection
+    print(f"\npillow centre: membrane {h['membrane', 'one']:.5f} / {h['membrane', 'alt']:.5f}, "
+          f"force density {h['force_density', 'one']:.5f} / {h['force_density', 'alt']:.5f}, series {series:.5f}")
+    assert abs(h["membrane", "one"] - h["membrane", "alt"]) < 2e-3 * series
+    assert abs(h["membrane", "one"] - series) < 5e-3 * series
+    # The edge net with diagonals is about twice as taut (half the height), by an amount that
+    # depends on the diagonal pattern.
+    assert abs(h["force_density", "one"] - h["force_density", "alt"]) > 0.02 * series
+    assert h["force_density", "one"] < 0.6 * series

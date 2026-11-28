@@ -14,12 +14,14 @@ import os
 import sys
 
 FORMRELAX_DIR = ""        # folder holding formrelax_freecad.py; empty = next to this macro
-EDGE_MODEL = "force_density"  # or "spring"
-STIFFNESS = 1.0
+MODEL = "auto"             # "membrane" (needs the whole boundary held), "force_density", "spring";
+                           # auto = membrane when the whole boundary is held, else force_density
+STIFFNESS = 1.0            # surface tension (membrane), force density or spring stiffness
 REST_FACTOR = 1.0          # spring model only; < 1 prestresses
 PRESSURE = None            # e.g. 0.05 to inflate along the face normals
 HOLD_BOUNDARY = False      # only used when points are selected
-TESSELLATION = 0.1         # Part faces only
+MAX_LENGTH = "auto"        # Part faces only: triangle size (MeshPart); "auto" = bbox diagonal / 30
+TESSELLATION = 0.1         # Part faces only, when MAX_LENGTH = None (OpenCASCADE deflection)
 
 import FreeCAD
 import FreeCADGui
@@ -41,14 +43,15 @@ else:
         obj,
         anchors=anchors,
         anchor_points=points or None,
-        edge_model=EDGE_MODEL,
+        model=MODEL,
         stiffness=STIFFNESS,
         rest_factor=REST_FACTOR,
         pressure=PRESSURE,
         tessellation=TESSELLATION,
+        max_length=MAX_LENGTH,
     )
     msg = "converged" if result.converged else "NOT converged"
     FreeCAD.Console.PrintMessage(
-        f"FormRelax: {new.Label}: {msg} after {result.iterations} iterations, "
+        f"FormRelax: {new.Label} ({MODEL}): {msg} after {result.iterations} iterations, "
         f"residual {result.residual:.2e}\n"
     )

@@ -6,10 +6,10 @@ the consuming project.
 
 from .core import ParticleSystem, grid
 from . import mesh
-from .goals import AnchorGoal, Goal, GravityGoal, LengthGoal, LoadGoal, PressureGoal, SlidingAnchorGoal
+from .goals import AnchorGoal, CSTMembraneGoal, Goal, GravityGoal, LengthGoal, LoadGoal, MembraneGoal, PressureGoal, SlidingAnchorGoal
 from .solver import Result, relax
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 __all__ = [
     "ParticleSystem",
@@ -21,6 +21,8 @@ __all__ = [
     "LoadGoal",
     "GravityGoal",
     "PressureGoal",
+    "MembraneGoal",
+    "CSTMembraneGoal",
     "mesh",
     "Result",
     "relax",

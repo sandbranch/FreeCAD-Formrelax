@@ -14,20 +14,7 @@ log=$(FORMRELAX_OUT="$out" systemd-run --user --scope -q -p MemoryMax=2G -p Memo
     --command=FreeCADCmd org.freecad.FreeCAD "$here/tests/fc_test_adapter.py" 2>&1) || true
 echo "$log" | grep -v '^FreeCAD [0-9]\|^(C) \|^FreeCAD is free' || true
 echo "$log" | grep -q FORMRELAX_FREECAD_OK || { echo "FreeCAD test FAILED"; exit 1; }
-python3 - "$out" "$repo" <<'PY'
-import json, sys
-sys.path.insert(0, sys.argv[2])
-import numpy as np
-import formrelax as fr
-d = json.load(open(sys.argv[1]))
-s = fr.ParticleSystem(d["saddle_start"])
-s.add(fr.LengthGoal(fr.mesh.edges_from_faces(d["faces"]), 0.0, 1.0), fr.AnchorGoal(d["corners"]))
-native = fr.relax(s, tol=1e-10).positions
-diff = np.abs(native - np.array(d["saddle"])).max()
-print(f"native numpy {np.__version__} vs FreeCAD numpy {d['numpy']}: max diff {diff:.2e}")
-assert diff < 1e-12, diff
-print("native comparison OK")
-PY
+python3 "$here/tests/native_check.py" "$out" "$repo"
 
 # Offscreen GUI run of the macro (selection driven); one FreeCAD at a time.
 rm -f "$out_dir/gui.log"

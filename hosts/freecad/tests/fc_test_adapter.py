@@ -88,14 +88,56 @@ try:
     print(f"anchor_points route vs index route: max diff {d2:.2e}")
     assert r2.converged and d2 < 1e-6
 
-    # 3. A pillow: same flat mesh, boundary held, pressure up.
-    new3, r3 = frc.relax_object(flat, name="Pillow", pressure=0.2, tol=1e-10)
-    rp3, _ = frc.mesh_to_arrays(new3)
-    print(f"pillow: converged {r3.converged}, centre height {rp3[c, 2]:.5f}, "
-          f"boundary still flat {np.abs(rp3[fr.mesh.boundary_vertices(faces), 2]).max():.1e}")
-    # Every mesh edge (diagonals too) is a force density spring, so the net is
-    # stiffer than the quad-only net of the Poisson test in tests/test_pressure.py.
-    assert r3.converged and rp3[c, 2] > 0.005
+    # 3. A pillow: same flat mesh, boundary held, pressure up. "auto" picks the
+    #    triangle membrane (surface tension 1) because the whole boundary is held;
+    #    the old edge model ("force_density", every edge, diagonals too) for comparison.
+    series = 0.0737 * 0.2  # small deflection Poisson value 0.0737 p a^2 / T
+    pillow = {}
+    for model in ("auto", "force_density"):
+        new3, r3 = frc.relax_object(flat, name="Pillow_" + model, pressure=0.2, tol=1e-10, model=model)
+        rp3, _ = frc.mesh_to_arrays(new3)
+        assert r3.converged and rp3[c, 2] > 0.005
+        assert np.abs(rp3[fr.mesh.boundary_vertices(faces), 2]).max() < 1e-6
+        pillow[model] = float(rp3[c, 2])
+        print(f"pillow ({model}): centre height {rp3[c, 2]:.5f} vs Poisson {series:.5f}, "
+              f"rel error {(rp3[c, 2] - series) / series:+.3f}")
+    out["pillow"] = pillow
+
+    # 3b. Pillow on an irregular mesh of the same square from MeshPart (Mefisto).
+    try:
+        import MeshPart
+        sq = Part.makePlane(1.0, 1.0)
+        m = MeshPart.meshFromShape(Shape=sq, MaxLength=0.07)
+        sobj = doc.addObject("Mesh::Feature", "IrregularSquare")
+        sobj.Mesh = m
+        ip, ifc = frc.mesh_to_arrays(sobj)
+        # Normals up (the pressure pushes along the right-hand normal).
+        tri = ip[ifc]
+        up = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])[:, 2] > 0
+        ifc[~up] = ifc[~up][:, [0, 2, 1]]
+        sobj.Mesh = frc.arrays_to_mesh(ip, ifc)
+        ic = int(np.argmin(np.linalg.norm(ip[:, :2] - 0.5, axis=1)))
+        irr = {"points": len(ip), "triangles": len(ifc), "centre_offset": float(np.linalg.norm(ip[ic, :2] - 0.5))}
+        for model in ("auto", "force_density"):
+            new3b, r3b = frc.relax_object(sobj, name="IrregularPillow_" + model, pressure=0.2, tol=1e-10,
+                                          model=model)
+            q3, _ = frc.mesh_to_arrays(new3b)
+            assert r3b.converged
+            # Height at the square's centre, interpolated over the relaxed triangles.
+            tri = q3[ifc]
+            v0, v1, v2 = tri[:, 0, :2], tri[:, 1, :2], tri[:, 2, :2]
+            d = (v1[:, 1] - v2[:, 1]) * (v0[:, 0] - v2[:, 0]) + (v2[:, 0] - v1[:, 0]) * (v0[:, 1] - v2[:, 1])
+            l1 = ((v1[:, 1] - v2[:, 1]) * (0.5 - v2[:, 0]) + (v2[:, 0] - v1[:, 0]) * (0.5 - v2[:, 1])) / d
+            l2 = ((v2[:, 1] - v0[:, 1]) * (0.5 - v2[:, 0]) + (v0[:, 0] - v2[:, 0]) * (0.5 - v2[:, 1])) / d
+            l3 = 1 - l1 - l2
+            k = int(np.flatnonzero((l1 >= -1e-12) & (l2 >= -1e-12) & (l3 >= -1e-12))[0])
+            zc = float(l1[k] * tri[k, 0, 2] + l2[k] * tri[k, 1, 2] + l3[k] * tri[k, 2, 2])
+            irr[model] = zc
+            print(f"irregular pillow ({model}, {len(ip)} points): centre height {zc:.5f} vs Poisson "
+                  f"{series:.5f}, rel error {(zc - series) / series:+.3f}")
+        out["irregular_pillow"] = irr
+    except ImportError:
+        print("MeshPart not available; irregular pillow skipped")
 
     # 4. A Part face: the ruled surface between two skew lines is a hypar.
     e1 = Part.LineSegment(FreeCAD.Vector(0, 0, 0), FreeCAD.Vector(1, 0, h)).toShape()
@@ -104,14 +146,26 @@ try:
     pobj = doc.addObject("Part::Feature", "Hypar")
     pobj.Shape = face
     doc.recompute()
-    new4, r4 = frc.relax_object(pobj, tessellation=0.01, tol=1e-10)
-    p4, f4 = frc.mesh_to_arrays(new4)
-    # Distance from the exact hypar z(x, y) = h (x + y - 2 x y) (bilinear through the corners)
-    zx = h * (p4[:, 0] + p4[:, 1] - 2 * p4[:, 0] * p4[:, 1])
-    dev = float(np.abs(p4[:, 2] - zx).max())
-    print(f"Part face: {len(p4)} points, {len(f4)} triangles, converged {r4.converged}, "
-          f"max |z - hypar| {dev:.3e}")
-    assert r4.converged and dev < 0.05
+    out["hypar"] = {}
+    # OpenCASCADE's display tessellation (the earlier default) keeps each straight
+    # edge as one segment: only 4 boundary vertices and long slivers along the
+    # edges. MeshPart (max_length) meshes the face evenly.
+    cases = [("auto", "occ", dict(max_length=None, tessellation=0.01)),
+             ("force_density", "occ", dict(max_length=None, tessellation=0.01)),
+             ("auto", "mefisto", dict(max_length=0.05)),
+             ("force_density", "mefisto", dict(max_length=0.05))]
+    for model, mesher, kw in cases:
+        new4, r4 = frc.relax_object(pobj, name=f"Hypar_{model}_{mesher}", tol=1e-10, model=model, **kw)
+        p4, f4 = frc.mesh_to_arrays(new4)
+        # Distance from the hypar z(x, y) = h (x + y - 2 x y) (bilinear through the corners)
+        zx = h * (p4[:, 0] + p4[:, 1] - 2 * p4[:, 0] * p4[:, 1])
+        dev = float(np.abs(p4[:, 2] - zx).max())
+        nb = len(fr.mesh.boundary_vertices(f4))
+        print(f"Part face ({model}, {mesher}): {len(p4)} points ({nb} on the boundary), {len(f4)} triangles, "
+              f"converged {r4.converged}, {r4.iterations} iterations, max |z - hypar| {dev:.3e}")
+        assert r4.converged and dev < 0.05
+        out["hypar"][f"{model}/{mesher}"] = {"points": p4.tolist(), "faces": f4.tolist()}
+    out["hypar_h"] = h
 
     with open(os.environ.get("FORMRELAX_OUT", os.path.expanduser("~/formrelax_fc_out.json")), "w") as fh:
         json.dump(out, fh)
