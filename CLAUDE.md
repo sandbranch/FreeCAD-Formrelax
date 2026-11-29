@@ -746,3 +746,89 @@ listing) can wait for outside users.
   Xvfb for the panel test, also in CI (`apt-get install xvfb
   libxcb-cursor0 libegl1 libopengl0 libgl1`; those runner packages are
   the one CI part not verifiable here).
+
+### Stability check after Newton (2026-11-29)
+
+Decision (David): keep `method="auto"` as the default, but make it safe:
+after Newton converges, check that the state is stable, and leave it
+along its unstable modes if not. Done, tested, committed locally.
+
+- `NewtonSolver.stability()` (`formrelax/newton.py`): eigenvalues of
+  `J v = lambda M v` nearest zero, on the motions a Newton step makes
+  (free directions, tangent to held volumes, and for free floating bodies
+  no rigid motion in the mass metric), `M` the dynamic relaxation masses
+  (so `lambda` is a dimensionless growth rate per explicit step).
+  Shift and invert at `sigma = -1e-9` (the bordered Newton factorisation,
+  refactored into `factor(...) -> solve`) plus a 40 step Arnoldi with full
+  reorthogonalisation, plain numpy, so it runs the same with scipy's
+  sparse LU or the dense numpy path (Blender and the FreeCAD flatpak have
+  no scipy). Checked against dense `numpy.linalg.eig` on the OCC sphere:
+  same values to all printed digits. `J - sigma M` is regular along the
+  rigid motions, so the gauge needs no `eps I` there (with it, the
+  refinement took 20 sweeps per solve on the 2562 vertex bubble: the check
+  cost 2.9 s; without, 0.47 s).
+- Why eigenvalues of `J` and not its symmetric part: the membrane mesh
+  control is not an energy gradient, so `J` is not symmetric (asymmetry
+  1 to 3 % in norm on the OCC sphere). At the stable state DR finds there,
+  every eigenvalue of `M^-1 J` has real part <= 0 (largest -7.8e-7 besides
+  the projected rigid zeros), but the symmetric part of `M^-1/2 J M^-1/2`
+  has +7.8e-6: it would call DR's stable state unstable. At Newton's state
+  both show the two unstable modes (+2.10e-4, +1.99e-4 mass scaled; the
+  CI note's 0.0063 and 0.0060 were unscaled `J`). Overdamped and kinetic
+  damping motion near an equilibrium grows along eigenvalues of
+  `M^-1 J` with positive real part, so those decide.
+- Threshold `STABILITY_TOL = 1e-8`. Over the whole suite (Newton forced
+  and auto), the largest real parts at stable states were -9.5e-12 (the
+  CST uniaxial strip: a flat sheet's out of plane mechanism, noise
+  sized), then -2.3e-7 and below; unstable ones seen are 2e-4 to 4.5e-2.
+- `relax(stability="auto" | True | False, max_escapes=3, escape_size=1e-3)`:
+  "auto" checks after Newton steps converged, True also after DR. If
+  unstable: displace along the sum of the unstable modes (largest node
+  move `escape_size` times the model extent), then DR from rest with
+  all remaining iterations; only if that runs away (extent grows 10x or
+  the residual stops being finite) the opposite sign is tried; check
+  again, at most `max_escapes` times; if no way out, the unstable state
+  is returned with `stable=False`. `Result.stable`, `.stability_eig`,
+  `.escapes`. The check uses DR's masses whichever method ran last (with
+  Newton's block masses the same state gave -0.0689 vs -0.0548).
+  Tried and dropped: giving the first sign only half the iterations left
+  (the OCC sphere escape needs about 11 700, so it failed); handing back
+  to Newton once DR had cut the residual 1e3 or 1e5 below its peak
+  (OCC sphere 25 s -> 32 s: the stable state has a very soft mode,
+  -7.8e-7, which slows Newton's pseudo-transient start as much as DR);
+  a larger push (1e-2, 3e-2: no faster). A residual cap as runaway test
+  was wrong too: leaving the balloon's unstable branch inwards passes
+  through residuals far above the start.
+- Measured (`tests/test_stability.py`, 6 fast + 2 slow tests):
+  - spring icosahedron at p = 1.05 (limit 1.088), started at 1.02 x the
+    unstable edge 2.599847: Newton lands on it; the check reports
+    +4.467675e-2, the exact breathing mode value `-E''/(12 m)` to 1e-6
+    (scipy and dense numpy); auto leaves it in 92 iterations for the
+    stable edge 1.765479 (exact to 1e-10). From p = 0.5 to 1.08 the
+    stable root's rightmost eigenvalue softens -0.196, -0.0873, -0.0258;
+    near the limit it is the breathing mode (exact to 1e-6).
+  - catenoid H/R = 0.62, started on the unstable branch (c = 0.3865):
+    the default pseudo-transient Newton already walks off to the stable
+    one; pure Newton (`tau0=1e12`) lands on it (neck 0.3917), the check
+    reports +9.1e-4, auto leaves it in 671 iterations and matches DR's
+    stable catenoid to 5.6e-10. DR alone from the unstable start pinches
+    off instead (it moves the other way). Rightmost eigenvalue at H/R 0.5,
+    0.62, 0.65: -1.75e-3, -8.50e-4, -4.17e-4 (softening towards 0.6627).
+  - OCC sphere gas bubble (`tests/data/meshpart_sphere_0p15.npz`, dumped
+    from the flatpak FreeCAD 1.1.4, `shape_to_arrays(max_length=0.15)`,
+    869 points): Newton alone radius 0.70881, flagged +2.10e-4 (fast
+    test); auto: 6 Newton steps, 1 escape, 11 721 iterations, 25 s,
+    radius 0.71969, DR's state to 1.6e-6 after rigid placement
+    (slow test; DR alone 2050 iterations, 4.5 s).
+- auto vs dr on every bench case, both with the check
+  (`stability=True`), all stable, same state: chains 1.4e-8 / 5.8e-8
+  (DR's tol), stiff net 5e-13, MeshPart box 4.4e-9 after placement,
+  bubbles 8e-11 to 6e-10, Scherk 4e-10 / 8e-10, pillow 2e-9, CST 1e-9,
+  OCC sphere 1.6e-6. Check cost on top of auto: Scherk 65x65 0.3 s,
+  MeshPart box 0.1 s, 2562 bubble 0.47 s. The full suite passes with the
+  default, `=newton` and `=dr` (89 passed each; default about 60 s on
+  this machine, so the default run is at the one minute mark).
+- Local quirk: the system python's OpenBLAS segfaulted in a dense
+  `numpy.linalg.eig` of a 2607 square matrix with its default thread
+  count (24); `OPENBLAS_NUM_THREADS=8` works. Only the slow symmetric
+  part test does a dense eig.

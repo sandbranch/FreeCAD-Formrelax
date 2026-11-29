@@ -7,10 +7,12 @@ times the weight took 232 000 iterations). A Newton step solves the
 linearised equilibrium ``R + J dx = 0`` directly, so its convergence does
 not depend on that ratio.
 
-The equilibrium found is the same as dynamic relaxation's: the solver
-still stops only when the largest residual force is below ``tol``, and
-every Newton step must lower the residual norm (backtracking line
-search), or it is rejected and dynamic relaxation carries on.
+The solver still stops only when the largest residual force is below
+``tol``, and every Newton step must lower the residual norm (backtracking
+line search), or it is rejected and dynamic relaxation carries on. Where
+several equilibria exist Newton can converge to an unstable one, which
+dynamic relaxation would leave; :meth:`NewtonSolver.stability` detects
+that and :func:`formrelax.relax` then moves on to a stable one.
 
 Jacobian ``J = dF/dx`` (forces, so it is minus the stiffness):
 
@@ -42,6 +44,9 @@ DENSE_LIMIT = 3000
 #: many unknowns (dense solves grow as n^3; measured: a 642 vertex bubble,
 #: 1926 unknowns, took 3.7 s dense against 0.67 s of dynamic relaxation).
 AUTO_DENSE_LIMIT = 1000
+#: An eigenvalue of ``J v = lambda M v`` (fictitious masses) with real part above
+#: this counts as unstable; see :meth:`NewtonSolver.stability`.
+STABILITY_TOL = 1e-8
 
 try:  # optional
     import scipy.sparse as _sp
@@ -292,6 +297,18 @@ class NewtonSolver:
         ``A``: constraint gradients restricted to the allowed motions, (K, 3N), or None.
         ``rigid_weights``: per particle weights of the rigid mode force (free floating systems).
         """
+        solve = self.factor(x, A, multipliers, rigid_weights, shift)
+        return None if solve is None else solve(R)
+
+    def factor(self, x, A, multipliers, rigid_weights=None, shift=None, many=False, regularize=True):
+        """Factorise the bordered system at ``x``; returns ``solve(R) -> dx`` (or None on failure).
+
+        ``solve(R)`` returns the ``dx`` (N, 3) with ``(J - shift) dx + borders = -R`` on the
+        allowed motions (``None`` if that solve fails). ``many``: several right hand sides
+        will follow (the dense path then inverts once instead of solving each time).
+        ``regularize=False``: no ``eps I`` for a singular gauge (the caller's
+        ``shift`` already makes the matrix regular), so no refinement either.
+        """
         n, N3 = self.n, 3 * self.n
         rows, cols, vals, low = self.jacobian(x, multipliers)
         if shift is not None:
@@ -343,12 +360,10 @@ class NewtonSolver:
                 gauge = True
         nb = len(borders_c)
         size = ndof + nb
-        rhs = np.zeros(size)
         if _sp is not None and self.linear_solver != "dense":
             J = _sp.csr_matrix((vals, (rows, cols)), shape=(N3, N3))
             T = _sp.csr_matrix((tv, (tr, tc)), shape=(N3, ndof))
             Jr = (T.T @ J @ T).tocsr()
-            r0 = -(T.T @ R.reshape(-1))
             Bc = T.T @ np.array(borders_c).T if nb else np.zeros((ndof, 0))
             Br = (T.T @ np.array(borders_r).T).T if nb else np.zeros((0, ndof))
             D = np.zeros((nb, nb))
@@ -358,7 +373,7 @@ class NewtonSolver:
             # body's Jr is singular along its rigid motions (which the borders
             # remove): factorise Jr + eps I and refine against the exact system.
             eps = 0.0
-            if gauge:
+            if gauge and regularize:
                 eps = 1e-8 * float(np.abs(Jr.diagonal()).mean() or 1.0)
             Jc = (Jr + eps * _sp.identity(ndof, format="csr")).tocsc()
 
@@ -371,51 +386,149 @@ class NewtonSolver:
                     if nb:
                         Y = lu.solve(np.ascontiguousarray(Bc))
                         Sinv = np.linalg.inv(D - Br @ Y)
-
-                    def approx(b):
-                        y = lu.solve(b[:ndof])
-                        if not nb:
-                            return y
-                        sv = Sinv @ (b[ndof:] - Br @ y)
-                        return np.concatenate([y - Y @ sv, sv])
-
-                    b = np.concatenate([r0, np.zeros(nb)])
-                    sol = approx(b)
-                    if eps:
-                        bn = np.linalg.norm(b)
-                        for _ in range(20):
-                            res = b - apply_K(sol)
-                            if np.linalg.norm(res) <= 1e-13 * bn:
-                                break
-                            sol = sol + approx(res)
             except Exception:
                 return None
-            if not np.all(np.isfinite(sol)):
-                return None
-            dx = T @ sol[:ndof]
-        else:
-            if size > DENSE_LIMIT:
-                return None
-            J = np.zeros((N3, N3))
-            np.add.at(J, (rows, cols), vals)
-            T = np.zeros((N3, ndof))
-            T[tr, tc] = tv
-            K = np.zeros((size, size))
-            K[:ndof, :ndof] = T.T @ J @ T
-            if nb:
-                K[:ndof, ndof:] = T.T @ np.array(borders_c).T
-                K[ndof:, :ndof] = np.array(borders_r) @ T
-                if nlow:
-                    K[ndof + np.arange(nlow), ndof + np.arange(nlow)] = -1.0
-            rhs[:ndof] = -(T.T @ R.reshape(-1))
+
+            def approx(b):
+                y = lu.solve(b[:ndof])
+                if not nb:
+                    return y
+                sv = Sinv @ (b[ndof:] - Br @ y)
+                return np.concatenate([y - Y @ sv, sv])
+
+            def solve(R):
+                b = np.concatenate([-(T.T @ np.asarray(R, float).reshape(-1)), np.zeros(nb)])
+                try:
+                    with np.errstate(all="ignore"):
+                        sol = approx(b)
+                        if eps:
+                            bn = np.linalg.norm(b)
+                            for _ in range(20):
+                                res = b - apply_K(sol)
+                                if np.linalg.norm(res) <= 1e-13 * bn:
+                                    break
+                                sol = sol + approx(res)
+                except Exception:
+                    return None
+                if not np.all(np.isfinite(sol)):
+                    return None
+                return (T @ sol[:ndof]).reshape(n, 3)
+
+            return solve
+        if size > DENSE_LIMIT:
+            return None
+        J = np.zeros((N3, N3))
+        np.add.at(J, (rows, cols), vals)
+        T = np.zeros((N3, ndof))
+        T[tr, tc] = tv
+        K = np.zeros((size, size))
+        K[:ndof, :ndof] = T.T @ J @ T
+        if nb:
+            K[:ndof, ndof:] = T.T @ np.array(borders_c).T
+            K[ndof:, :ndof] = np.array(borders_r) @ T
+            if nlow:
+                K[ndof + np.arange(nlow), ndof + np.arange(nlow)] = -1.0
+        Kinv = None
+        if many:
             try:
-                sol = np.linalg.solve(K, rhs)
+                Kinv = np.linalg.inv(K)
+            except np.linalg.LinAlgError:
+                return None
+
+        def solve(R):
+            rhs = np.zeros(size)
+            rhs[:ndof] = -(T.T @ np.asarray(R, float).reshape(-1))
+            try:
+                sol = Kinv @ rhs if Kinv is not None else np.linalg.solve(K, rhs)
             except np.linalg.LinAlgError:
                 return None
             if not np.all(np.isfinite(sol)):
                 return None
-            dx = T @ sol[:ndof]
-        return dx.reshape(n, 3)
+            return (T @ sol[:ndof]).reshape(n, 3)
+
+        return solve
+
+    # -- stability ----------------------------------------------------------------
+
+    def stability(self, x, A, multipliers, rigid_weights, mass, nev=6, krylov=40, seed=0):
+        """Eigenvalues of ``J v = lambda M v`` on the allowed motions nearest zero.
+
+        ``mass``: one fictitious mass per particle (``M``), which makes ``lambda``
+        a growth rate per explicit step, independent of the force units. The
+        motions are those of a Newton step: free directions, tangent to every
+        held constraint, and (free floating) without rigid motion in the mass
+        metric, i.e. the same motions dynamic relaxation makes.
+
+        Shift and invert at (just left of) zero plus an Arnoldi iteration: the
+        Ritz values of ``(J - sigma M)^-1 M`` with the largest magnitude are the
+        eigenvalues nearest zero. For a stable equilibrium these are its
+        rightmost ones (the softest modes), and an equilibrium that lost
+        stability the generic way (a limit point or a bifurcation: a real
+        eigenvalue through zero) has its unstable eigenvalues there too.
+        The Jacobian is not symmetric (the membrane mesh control is not an
+        energy gradient), so the eigenvalues can be complex and the real
+        parts count, not the symmetric part (which is positive at stable
+        states too; see :func:`formrelax.relax`).
+
+        Returns ``(lam, modes)``: converged eigenvalues (complex, sorted by
+        decreasing real part) and their modes ``(k, N, 3)`` (real parts), or
+        ``None`` if the factorisation fails.
+        """
+        n = self.n
+        mass = np.asarray(mass, float)
+        sigma = -1e-9
+        # J - sigma M with sigma < 0 is regular along the rigid motions too, so
+        # the gauge needs no eps regularisation (whose refinement converged
+        # slowly here: 20 sweeps per solve on a soft 2562 vertex bubble).
+        solve = self.factor(x, A, multipliers, rigid_weights, shift=sigma * mass, many=True, regularize=False)
+        if solve is None:
+            return None
+        Mv = np.repeat(mass, 3)
+
+        def op(v):
+            dx = solve(-(Mv * v).reshape(n, 3))
+            if dx is None:
+                raise np.linalg.LinAlgError("stability solve failed")
+            return dx.reshape(-1)
+
+        rng = np.random.default_rng(seed)
+        try:
+            q = op(rng.standard_normal(3 * n))
+        except np.linalg.LinAlgError:
+            return None
+        dim = int(np.count_nonzero(np.abs(q) > 0))
+        m = max(1, min(krylov, self.ndof - 1, dim))
+        V = np.zeros((m + 1, 3 * n))
+        H = np.zeros((m + 1, m))
+        nq = np.linalg.norm(q)
+        if not np.isfinite(nq) or nq == 0.0:
+            return None
+        V[0] = q / nq
+        k = m
+        for j in range(m):
+            try:
+                w = op(V[j])
+            except np.linalg.LinAlgError:
+                return None
+            for _ in range(2):  # full reorthogonalisation, twice
+                h = V[:j + 1] @ w
+                w -= h @ V[:j + 1]
+                H[:j + 1, j] += h
+            H[j + 1, j] = np.linalg.norm(w)
+            if H[j + 1, j] <= 1e-14 * np.abs(H[:j + 2, j]).max():
+                k = j + 1  # invariant subspace: the Ritz values are exact
+                break
+            V[j + 1] = w / H[j + 1, j]
+        theta, Y = np.linalg.eig(H[:k, :k])
+        Y /= np.linalg.norm(Y, axis=0)
+        resid = np.abs(H[k, k - 1] * Y[k - 1]) if k == m else np.zeros(k)
+        good = (resid <= 1e-6 * np.abs(theta)) & (np.abs(theta) > 0.0)
+        order = np.argsort(-np.abs(theta))
+        order = [i for i in order if good[i]][:nev]
+        lam = sigma + 1.0 / theta[order]
+        modes = np.real(np.einsum("ji,jk->ik", Y[:, order], V[:k])).reshape(-1, n, 3)
+        by = np.argsort(-lam.real)
+        return lam[by], modes[by]
 
 
 def _rigid_modes(d):

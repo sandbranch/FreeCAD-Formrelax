@@ -1,0 +1,241 @@
+"""Stability of the equilibrium a solve ends at (relax(stability=...)).
+
+Newton steps converge to whichever equilibrium is near, stable or not, so
+relax() checks the eigenvalues of J v = lambda M v (J the force Jacobian on
+the allowed motions, M the fictitious masses) nearest zero after Newton
+converged, and leaves an unstable state along its unstable modes with
+dynamic relaxation. Ground truths here:
+
+* Spring icosahedron under pressure p below its limit: two equilibria, the
+  edge a solving 30 k (a - L0) = c p a^2 (c = 5/4 (3 + sqrt 5)). The
+  smaller is stable, the larger unstable. Its only unstable motion is the
+  uniform breathing mode (circumradius r, a = r L0), with
+  E''(r) = 30 k L0^2 - 6 p Vc L0^3 r (Vc = 5/12 (3 + sqrt 5)); with 12
+  equal masses m that eigenvalue is lambda = -E'' / (12 m).
+* Soap film between two rings of radius 1 at z = +-H, H < 0.6627: two
+  catenoids r = c cosh(z / c); the one with the larger c is stable.
+* The OCC sphere (MeshPart, 869 points) gas bubble, where Newton once
+  ended at a tangentially unstable vertex arrangement (see CLAUDE.md).
+
+The calls name method="auto" so that FORMRELAX_TEST_METHOD=dr leaves them be.
+"""
+
+import os
+
+import numpy as np
+import pytest
+from scipy.optimize import brentq
+
+import formrelax as fr
+from formrelax import newton as nw
+from formrelax.model import build_system
+from formrelax.solver import _evaluate
+
+from test_membrane import _catenoid_c, _cylinder
+from test_pressure import icosahedron
+
+C = 1.25 * (3.0 + 5.0**0.5)
+VC = 5.0 / 12.0 * (3.0 + 5.0**0.5)
+
+
+def _balloon(p, scale):
+    v, f = icosahedron()
+    e = fr.mesh.edges_from_faces(f)
+    L0 = np.linalg.norm(v[e[0, 1]] - v[e[0, 0]])
+    s = fr.ParticleSystem(v * scale)
+    s.add(fr.LengthGoal(e, L0, 1.0), fr.PressureGoal(f, p))
+    return s, e, L0
+
+
+def _roots(p, L0, k=1.0):
+    c = p * C
+    disc = np.sqrt((30 * k) ** 2 - 4 * c * 30 * k * L0)
+    return (30 * k - disc) / (2 * c), (30 * k + disc) / (2 * c)
+
+
+def _breathing(system, x, p, L0, k=1.0):
+    """Exact breathing mode eigenvalue at the regular icosahedron x (scalar DR masses)."""
+    _, S = _evaluate(system.goals, x, system.n)
+    assert np.ptp(S) < 1e-12 * S.max()  # all twelve masses equal by symmetry
+    r = np.linalg.norm(x - x.mean(axis=0), axis=1).mean()
+    return -(30 * k * L0**2 - 6 * p * VC * L0**3 * r) / (12 * S[0])
+
+
+def _edge(x, e):
+    return np.linalg.norm(x[e[:, 1]] - x[e[:, 0]], axis=1).mean()
+
+
+def test_balloon_unstable_branch_is_detected_and_left():
+    p = 1.05  # limit 1.088
+    _, L0 = _balloon(p, 1.0)[1:]
+    a_s, a_u = _roots(p, L0)
+    # Started just outside the unstable state, Newton converges to it.
+    s, e, _ = _balloon(p, 1.02 * a_u / L0)
+    r0 = fr.relax(s, tol=1e-12, stability=False, method="auto")
+    assert r0.converged and abs(_edge(r0.positions, e) - a_u) < 1e-10 and r0.stable is None
+    s, e, _ = _balloon(p, 1.02 * a_u / L0)
+    r1 = fr.relax(s, tol=1e-12, max_escapes=0, method="auto")
+    lam_u = _breathing(s, r1.positions, p, L0)
+    assert r1.stable is False and r1.escapes == 0
+    assert abs(r1.stability_eig / lam_u - 1) < 1e-6
+    # Default: leaves along the breathing mode and ends on the stable branch.
+    s, e, _ = _balloon(p, 1.02 * a_u / L0)
+    r = fr.relax(s, tol=1e-12, method="auto")
+    lam_s = _breathing(s, r.positions, p, L0)
+    print(f"\nballoon p = {p}: unstable edge {a_u:.6f}, eigenvalue {r1.stability_eig:.6e} (exact {lam_u:.6e}); "
+          f"after {r.escapes} escape: edge {_edge(r.positions, e):.6f} (stable root {a_s:.6f}), "
+          f"eigenvalue {r.stability_eig:.6e} (breathing {lam_s:.6e}), {r.iterations} iterations")
+    assert r.converged and r.stable and r.escapes == 1
+    assert abs(_edge(r.positions, e) - a_s) < 1e-10
+    assert r.stability_eig < 0 and lam_s < 0
+
+
+def test_balloon_stable_root_softens_towards_the_limit_pressure():
+    eigs = []
+    for p in (0.5, 1.0, 1.08):
+        s, e, L0 = _balloon(p, 1.0)
+        r = fr.relax(s, tol=1e-12, method="auto")
+        a_s, _ = _roots(p, L0)
+        lam_b = _breathing(s, r.positions, p, L0)
+        assert r.converged and r.stable and r.escapes == 0 and abs(_edge(r.positions, e) - a_s) < 1e-10
+        eigs.append((r.stability_eig, lam_b))
+    print("\nballoon stable root, rightmost eigenvalue vs breathing mode: "
+          + ", ".join(f"{a:.4e} / {b:.4e}" for a, b in eigs))
+    # Near the limit the breathing mode is the softest motion and goes to zero.
+    assert abs(eigs[2][0] / eigs[2][1] - 1) < 1e-6
+    assert 0 > eigs[2][0] > eigs[1][0] > eigs[0][0]
+
+
+def test_balloon_stability_without_scipy(monkeypatch):
+    monkeypatch.setattr(nw, "_sp", None)
+    monkeypatch.setattr(nw, "_spla", None)
+    p = 1.05
+    _, L0 = _balloon(p, 1.0)[1:]
+    a_s, a_u = _roots(p, L0)
+    s, e, _ = _balloon(p, 1.02 * a_u / L0)
+    r1 = fr.relax(s, tol=1e-12, max_escapes=0, method="auto")
+    assert r1.stable is False and abs(r1.stability_eig / _breathing(s, r1.positions, p, L0) - 1) < 1e-6
+    s, e, _ = _balloon(p, 1.02 * a_u / L0)
+    r = fr.relax(s, tol=1e-12, method="auto")
+    assert r.converged and r.stable and abs(_edge(r.positions, e) - a_s) < 1e-10
+
+
+def _catenoid_system(H, k, c_start=None):
+    pts, faces, rings = _cylinder(16 * k, 8 * k + 1, 1.0, H)
+    if c_start is not None:
+        rr = c_start * np.cosh(pts[:, 2] / c_start)
+        pts[:, :2] *= (rr / np.hypot(pts[:, 0], pts[:, 1]))[:, None]
+    return fr.ParticleSystem(pts).add(fr.MembraneGoal(faces, 1.0), fr.AnchorGoal(rings))
+
+
+def _neck(r):
+    return np.hypot(r.positions[:, 0], r.positions[:, 1]).min()
+
+
+def test_catenoid_unstable_branch_is_detected_and_left():
+    H = 0.62  # critical 0.6627
+    c_s = _catenoid_c(1.0, H)
+    g = lambda c: c * np.cosh(H / c) - 1.0  # noqa: E731
+    cs = np.linspace(H / 5, 1.0, 4000)
+    c_u = brentq(g, H / 5, cs[np.argmin(g(cs))], xtol=1e-15)
+    # Pure Newton (huge first pseudo time step) from the unstable catenoid stays on it.
+    r0 = fr.relax(_catenoid_system(H, 2, c_u), tol=1e-10, tau0=1e12, max_escapes=0, method="auto")
+    assert r0.converged and abs(_neck(r0) - c_u) < 1e-2 and r0.stable is False and r0.stability_eig > 0
+    r = fr.relax(_catenoid_system(H, 2, c_u), tol=1e-10, tau0=1e12, max_iter=6000, method="auto")
+    ref = fr.relax(_catenoid_system(H, 2), tol=1e-10, method="dr", stability=True)
+    print(f"\ncatenoid H/R = {H}: unstable c {c_u:.4f}, Newton neck {_neck(r0):.4f}, eigenvalue "
+          f"{r0.stability_eig:.3e}; after {r.escapes} escape neck {_neck(r):.4f} (stable c {c_s:.4f}), "
+          f"eigenvalue {r.stability_eig:.3e}, {r.iterations} iterations; vs dynamic relaxation "
+          f"{np.abs(r.positions - ref.positions).max():.1e}")
+    assert r.converged and r.stable and r.escapes >= 1 and ref.stable
+    assert np.abs(r.positions - ref.positions).max() < 1e-7
+
+
+def test_catenoid_softens_towards_the_critical_separation():
+    eigs = []
+    for H in (0.5, 0.62, 0.65):
+        r = fr.relax(_catenoid_system(H, 2), tol=1e-10, method="auto")
+        assert r.converged and r.stable and r.escapes == 0
+        assert abs(_neck(r) - _catenoid_c(1.0, H)) < 1.5e-2
+        eigs.append(r.stability_eig)
+    print("\ncatenoid rightmost eigenvalue at H/R 0.5, 0.62, 0.65: " + ", ".join(f"{a:.3e}" for a in eigs))
+    assert 0 > eigs[2] > eigs[1] > eigs[0]
+
+
+# ---------------------------------------------------------------------------
+# the OCC sphere (MeshPart of a Part sphere, FreeCAD 1.1.4, max length 0.15)
+# ---------------------------------------------------------------------------
+
+def _occ_sphere():
+    d = np.load(os.path.join(os.path.dirname(__file__), "data", "meshpart_sphere_0p15.npz"))
+    s, _ = build_system(d["points"], d["faces"], volume_mode="gas", gas_pressure=1.0, volume=4 / 3 * np.pi,
+                        anchors=None)
+    return s
+
+
+def _sphere_radius(x):
+    A = np.column_stack([2 * x, np.ones(len(x))])
+    c = np.linalg.lstsq(A, (x * x).sum(axis=1), rcond=None)[0][:3]
+    return np.linalg.norm(x - c, axis=1).mean()
+
+
+def _aligned(a, b):
+    """Largest distance after the best rigid placement of ``a`` on ``b`` (a free body's placement is a gauge)."""
+    a0, b0 = a - a.mean(axis=0), b - b.mean(axis=0)
+    U, _, Vt = np.linalg.svd(a0.T @ b0)
+    return np.abs(a0 @ (U @ Vt) - b0).max()
+
+
+def test_occ_sphere_newton_state_is_flagged_unstable():
+    r = fr.relax(_occ_sphere(), tol=1e-10, method="newton", max_escapes=0)
+    rad = _sphere_radius(r.positions)
+    print(f"\nOCC sphere, Newton: radius {rad:.5f}, stable {r.stable}, rightmost eigenvalue {r.stability_eig:.3e}")
+    assert r.converged and abs(rad - 0.70881) < 1e-4
+    assert r.stable is False and 1e-4 < r.stability_eig < 1e-3
+
+
+@pytest.mark.slow
+def test_occ_sphere_auto_ends_where_dynamic_relaxation_does():
+    ref = fr.relax(_occ_sphere(), tol=1e-10, max_iter=20_000, method="dr", stability=True)
+    r = fr.relax(_occ_sphere(), tol=1e-10, max_iter=20_000, method="auto")
+    d = _aligned(r.positions, ref.positions)
+    print(f"\nOCC sphere: dr radius {_sphere_radius(ref.positions):.5f} ({ref.iterations} iterations, stable "
+          f"{ref.stable}, eigenvalue {ref.stability_eig:.3e}); auto radius {_sphere_radius(r.positions):.5f} "
+          f"({r.newton_steps} Newton steps, {r.escapes} escape, {r.iterations} iterations, eigenvalue "
+          f"{r.stability_eig:.3e}); distance after placement {d:.1e}")
+    assert ref.converged and ref.stable and r.converged and r.stable and r.escapes == 1
+    assert d < 1e-5
+
+
+@pytest.mark.slow
+def test_occ_sphere_symmetric_part_would_give_a_false_alarm():
+    """Why the check uses the eigenvalues of J, not of its symmetric part.
+
+    The membrane mesh control is not an energy gradient, so J is not
+    symmetric. At the stable state dynamic relaxation finds, every
+    eigenvalue of M^-1 J has a negative real part, but the symmetric part
+    of M^-1/2 J M^-1/2 has a positive eigenvalue: it would call a stable
+    state unstable. (Hence the threshold is on the real parts.)
+    """
+    s = _occ_sphere()
+    r = fr.relax(s, tol=1e-10, max_iter=20_000, method="dr")
+    x = r.positions
+    n = s.n
+    solver = nw.NewtonSolver(s.goals, n, x, np.zeros(n, bool), [], None, [])
+    rows, cols, vals, low = solver.jacobian(x, np.zeros(0))
+    J = np.zeros((3 * n, 3 * n))
+    np.add.at(J, (rows, cols), vals)
+    for u, w in low:
+        J += np.outer(np.ravel(u), np.ravel(w))
+    _, S = _evaluate(s.goals, x, n)
+    m = np.repeat(S, 3)
+    G = np.array([g.reshape(-1) for g in nw._rigid_modes(x - x.mean(axis=0))]).T * np.sqrt(m)[:, None]
+    Q, _ = np.linalg.qr(G)
+    P = np.eye(3 * n) - Q @ Q.T
+    A = P @ (J / np.sqrt(np.outer(m, m))) @ P
+    ev = np.linalg.eigvals(A).real.max()
+    es = np.linalg.eigvalsh(0.5 * (A + A.T)).max()
+    lam, _ = solver.stability(x, None, np.zeros(0), S, S)
+    print(f"\nOCC sphere, DR state: largest real eigenvalue {ev:.2e} (Arnoldi {lam.real[0]:.2e}), "
+          f"symmetric part {es:.2e}")
+    assert ev < 1e-9 and lam.real[0] < 0 and es > 1e-6

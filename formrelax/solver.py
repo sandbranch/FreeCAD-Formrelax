@@ -72,6 +72,15 @@ residual norm (short backtracking, then a smaller ``tau``); after a run of
 failures dynamic relaxation finishes the job. Constraints, sliding
 supports, held volumes and free floating bodies enter as in the steps
 above (see :mod:`formrelax.newton`). The stopping test is unchanged.
+
+Stability (``stability="auto"``)
+--------------------------------
+Newton steps converge to the equilibrium nearby, stable or not; dynamic
+relaxation leaves unstable ones, since it follows the fictitious motion.
+So after Newton converges the solver checks the eigenvalues of
+``J v = lambda M v`` nearest zero; if one has a positive real part it
+pushes the state along the unstable modes and lets dynamic relaxation
+find a stable equilibrium (see the ``stability`` parameter).
 """
 
 from __future__ import annotations
@@ -92,6 +101,12 @@ class Result:
     resets: int  #: number of kinetic-damping resets
     history: list = field(default_factory=list)  #: residual per iteration if requested
     newton_steps: int = 0  #: accepted Newton steps; each also counts as an iteration
+    #: Stability of the final state (see ``relax(stability=...)``): True, False, or None when not checked.
+    stable: bool | None = None
+    #: Largest real part of the computed eigenvalues of ``J v = lambda M v`` on the allowed motions
+    #: (fictitious masses ``M``): a growth rate per explicit step, negative when stable. None when not checked.
+    stability_eig: float | None = None
+    escapes: int = 0  #: times an unstable equilibrium was left along its unstable modes
 
 
 def _evaluate(goals, x, n, block=None):
@@ -144,6 +159,9 @@ def relax(
     method="auto",
     tau0=1e3,
     linear_solver="auto",
+    stability="auto",
+    max_escapes=3,
+    escape_size=1e-3,
 ) -> Result:
     """Relax ``system`` to static equilibrium.
 
@@ -200,15 +218,37 @@ def relax(
         ``tol``), so each result is an equilibrium of the goals; where that
         equilibrium is unique they agree (a free floating body's placement,
         a rigid motion nothing fixes, can still differ). Where several
-        exist, Newton can stop at one dynamic relaxation would leave: on an
+        exist, Newton converges to whichever is near, stable or not (on an
         uneven closed mesh with the default membrane mesh control it once
-        ended at a tangentially unstable vertex arrangement (a better
-        sphere than dynamic relaxation's, but not a stable state of the
-        stated goals). Use ``"dr"`` when only a stable state will do.
+        ended at a tangentially unstable vertex arrangement); the stability
+        check below catches that and moves on to a stable one.
     tau0 : float
         Newton: first pseudo time step (in units of the explicit step).
     linear_solver : ``"auto"``, ``"scipy"`` or ``"dense"``
         Newton: sparse LU from scipy, or dense numpy.
+    stability : ``"auto"``, True or False
+        Check that the converged state is stable: the eigenvalues of
+        ``J v = lambda M v`` nearest zero (``J`` the force Jacobian on the
+        allowed motions, ``M`` the dynamic relaxation masses), found by
+        shift and invert Arnoldi (:meth:`formrelax.newton.NewtonSolver.stability`).
+        ``J`` is not symmetric (the membrane mesh control is not an energy
+        gradient), so the test is on the real parts of its eigenvalues, not
+        on its symmetric part, which is indefinite at stable states too (the
+        OCC sphere test shows one). A real part above ``STABILITY_TOL``
+        (1e-8, a growth rate per explicit step) is unstable: the state is
+        pushed along the unstable modes (largest displacement ``escape_size``
+        times the model's extent; ``+d`` first, ``-d`` if that runs away) and
+        dynamic relaxation, which follows the fictitious motion and so
+        leaves unstable states, carries on to a new equilibrium, which is
+        checked again (at most ``max_escapes`` times). ``"auto"``
+        (default): after Newton steps converged. True: also after dynamic
+        relaxation. Reported in ``Result.stable``, ``Result.stability_eig``
+        and ``Result.escapes``. Costs about one Newton step plus 40
+        triangular solves.
+    max_escapes : int
+        Unstable states to leave before reporting one as it is.
+    escape_size : float
+        Size of the push along the unstable modes, relative to the extent.
 
     Notes
     -----
@@ -380,16 +420,10 @@ def relax(
     if con_goals:
         correct(x)
 
-    v = np.zeros((n, 3))
-    ke_prev = 0.0
     resets = 0
     history = []
 
     R, m = evaluate(x)
-    # First step is a half step (leapfrog start from rest).
-    v = 0.5 * dt * m.inv(R)
-    v[fixed] = 0.0
-
     residual = float(np.sqrt((R * R).sum(axis=1)).max()) if n else 0.0
     it = 0
     converged = residual < tol
@@ -408,13 +442,23 @@ def relax(
         use_block = True
         R, m = evaluate(x)
     newton_steps = 0
+    stopped = False
 
     def merit(Rc, w):
         # Residual norm weighted by inverse fictitious masses: a stiff member's
         # large force errors do not swamp the soft directions.
         return float(np.sqrt((w * (Rc * Rc).sum(axis=1)).sum()))
 
-    if newton is not None:
+    def report():
+        """History and callback after an iteration; True if the callback asks to stop."""
+        nonlocal stopped
+        if record_history:
+            history.append(residual)
+        if callback is not None and callback(it, x, residual):
+            stopped = True
+        return stopped
+
+    def newton_phase():
         # Pseudo-transient continuation (Kelley and Keyes 1998): implicit
         # (backward Euler) steps of the overdamped fictitious motion
         # M dx/dt = R, i.e. (M / tau - J) dx = R. A small tau is a short,
@@ -422,6 +466,7 @@ def relax(
         # equilibrium dynamic relaxation finds; tau grows as the residual
         # falls (switched evolution relaxation), and for large tau the step
         # is Newton's, with its fast final convergence.
+        nonlocal x, R, m, residual, converged, it, newton_steps
         tau = float(tau0)
         fails = 0
         while not converged and it < max_iter:
@@ -467,53 +512,136 @@ def relax(
                 if fails > 12:
                     break  # give the rest to dynamic relaxation
             residual = float(np.sqrt((R * R).sum(axis=1)).max())
-            if record_history:
-                history.append(residual)
-            if callback is not None and callback(it, x, residual):
-                newton = "stopped"
-                break
+            if report():
+                return
             converged = residual < tol
-        if not converged and newton != "stopped":
-            # Dynamic relaxation takes over, with its own masses again.
-            use_block = masses == "block" and has_block
-            R, m = evaluate(x)
+
+    def dr_phase(diverge_span=None, limit=None):
+        """Dynamic relaxation from rest at ``x``, up to iteration ``limit``
+        (default ``max_iter``); stops early (returning ``"diverged"``) when
+        the residual is not finite or the model's extent passes ``diverge_span``."""
+        nonlocal x, R, m, residual, converged, it, resets
+        # First step is a half step (leapfrog start from rest).
         v = 0.5 * dt * m.inv(R)
         v[fixed] = 0.0
         ke_prev = 0.0
-
-    while newton != "stopped" and not converged and it < max_iter:
-        it += 1
-        x[free] += dt * v[free]
-        if con_goals:
-            correct(x)
-        R_new, m = evaluate(x)
-        v_new = v + dt * m.inv(R_new)
-        constrain(v_new)
-        ke = m.energy(v_new)
-
-        if ke < ke_prev:
-            # Kinetic energy peak passed somewhere in the last step: reset.
-            # Barnes' peak estimate x* = x(t+2) - 1.5 dt v(t+3/2) + 0.5 dt^2 R(t+1) / m,
-            # with x(t+2) not yet taken, reduces exactly to x(t+1) - 0.5 dt v(t+1/2).
-            x[free] -= 0.5 * dt * v[free]
+        end = max_iter if limit is None else min(limit, max_iter)
+        while not converged and it < end:
+            it += 1
+            x[free] += dt * v[free]
             if con_goals:
                 correct(x)
-            R, m = evaluate(x)
-            v = 0.5 * dt * m.inv(R)
-            v[fixed] = 0.0
-            ke_prev = 0.0
-            resets += 1
-        else:
-            v, R, ke_prev = v_new, R_new, ke
+            R_new, m = evaluate(x)
+            v_new = v + dt * m.inv(R_new)
+            constrain(v_new)
+            ke = m.energy(v_new)
 
-        residual = float(np.sqrt((R * R).sum(axis=1)).max())
-        if record_history:
-            history.append(residual)
-        if callback is not None and callback(it, x, residual):
+            if ke < ke_prev:
+                # Kinetic energy peak passed somewhere in the last step: reset.
+                # Barnes' peak estimate x* = x(t+2) - 1.5 dt v(t+3/2) + 0.5 dt^2 R(t+1) / m,
+                # with x(t+2) not yet taken, reduces exactly to x(t+1) - 0.5 dt v(t+1/2).
+                x[free] -= 0.5 * dt * v[free]
+                if con_goals:
+                    correct(x)
+                R, m = evaluate(x)
+                v = 0.5 * dt * m.inv(R)
+                v[fixed] = 0.0
+                ke_prev = 0.0
+                resets += 1
+            else:
+                v, R, ke_prev = v_new, R_new, ke
+
+            residual = float(np.sqrt((R * R).sum(axis=1)).max())
+            if report():
+                return None
+            converged = residual < tol
+            if diverge_span is not None and (not np.isfinite(residual)
+                                             or not float(np.ptp(x, axis=0).max()) <= diverge_span):
+                return "diverged"
+        return None
+
+    if newton is not None:
+        newton_phase()
+        if not converged and not stopped:
+            # Dynamic relaxation takes over, with its own masses again.
+            use_block = masses == "block" and has_block
+            R, m = evaluate(x)
+    if not stopped:
+        dr_phase()
+
+    # Stability: Newton converges to whichever equilibrium is near, stable or
+    # not. Check the converged state (eigenvalues of J v = lambda M v nearest
+    # zero, see NewtonSolver.stability); if it is unstable, push it along the
+    # unstable modes and let dynamic relaxation (which follows the actual
+    # fictitious motion and so leaves unstable states) find a stable one.
+    # (Handing back to Newton once the residual had dropped 1e3 or 1e5 below
+    # its peak was tried: on the OCC sphere it only added time, 25 s -> 32 s,
+    # since the stable state there has a very soft mode.)
+    stable = None
+    stability_eig = None
+    escapes = 0
+    if stability not in ("auto", True, False):
+        raise ValueError("stability must be 'auto', True or False")
+    check = stability is True or (stability == "auto" and newton_steps > 0)
+    checker = newton if newton is not None else None
+    if check and converged and not stopped and checker is None:
+        from .newton import NewtonSolver
+        checker = NewtonSolver(goals, n, x, fixed, slide_idx, slide_P, con_goals, linear_solver)
+        if not checker.available:
+            checker = None
+    from .newton import STABILITY_TOL
+    while check and converged and not stopped and checker is not None:
+        # One metric for every path: the dynamic relaxation masses (scalar
+        # Gershgorin bounds, or blocks when asked for), whichever method ran last.
+        use_block = masses == "block" and has_block
+        R, m = evaluate(x)
+        with np.errstate(all="ignore"):
+            out = checker.stability(x, state["A"] if con_goals else None, state["lam"],
+                                    m.scalar if use_rigid else None, m.scalar)
+        if out is None or len(out[0]) == 0:
             break
-        converged = residual < tol
+        lam, modes = out
+        stability_eig = float(lam.real[0])
+        bad = lam.real > STABILITY_TOL
+        stable = not bool(bad.any())
+        if stable or escapes >= max_escapes:
+            break
+        escapes += 1
+        d = np.zeros((n, 3))
+        for mode in modes[bad]:
+            d += mode / np.sqrt((mode * mode).sum(axis=1)).max()
+        constrain_local(d)
+        size = np.sqrt((d * d).sum(axis=1)).max()
+        if not size > 0.0:
+            break
+        span = float(np.ptp(x, axis=0).max()) or 1.0
+        d *= escape_size * span / size
+        x0, R0, m0, res0 = x.copy(), R, m, residual
+        # Either sign can lead away (to a stable state, or to no equilibrium
+        # at all, such as a balloon blowing up from its unstable branch). Try
+        # +d with all the iterations left; only if that runs away (the model
+        # grows tenfold, or the residual is no longer finite) try -d. (Giving
+        # +d only half of them failed the OCC sphere: its slow escape needs
+        # about 11 700 dynamic relaxation iterations.)
+        span_cap = 10.0 * span
+        for sign in (1.0, -1.0):
+            x = x0.copy()
+            x[free] += sign * d[free]
+            if con_goals:
+                correct(x)
+            use_block = masses == "block" and has_block
+            R, m = evaluate(x)
+            residual = float(np.sqrt((R * R).sum(axis=1)).max())
+            converged = residual < tol
+            outcome = dr_phase(diverge_span=span_cap)
+            if converged or stopped or outcome != "diverged":
+                break
+        if not converged:
+            # No way out found: report the (unstable) equilibrium found first.
+            x, R, m, residual, converged = x0, R0, m0, res0, True
+            break
 
     if inplace:
         system.positions[:] = x
     return Result(positions=x, converged=converged, iterations=it, residual=residual, resets=resets, history=history,
-                  newton_steps=newton_steps)
+                  newton_steps=newton_steps, stable=stable, stability_eig=stability_eig, escapes=escapes)

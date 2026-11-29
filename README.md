@@ -266,11 +266,27 @@ it uses dynamic relaxation. `method="dr"` and `method="newton"` force
 one or the other. Both stop on the same test (largest residual force
 below `tol`), so both return equilibria of the goals, and where the
 equilibrium is unique the same one (a free floating body, which nothing
-fixes, can end up placed differently by a small rigid motion). Where
-several exist, Newton may stop at one that dynamic relaxation would not
-keep: seen once on an uneven closed mesh, where the membrane's
-tangential mesh control has unstable vertex arrangements. Use
-`method="dr"` when only a stable state will do. scipy is optional: `pip install formrelax[fast]` adds it.
+fixes, can end up placed differently by a small rigid motion).
+
+Where several equilibria exist, Newton converges to whichever is near,
+stable or not, while dynamic relaxation follows the (fictitious) motion
+and so only stops at stable ones. So after Newton converges, `relax`
+checks stability: it computes the eigenvalues of the force Jacobian
+(mass scaled, on the motions the supports and constraints allow) nearest
+zero, and if one has a positive real part it pushes the state along those
+unstable modes and lets dynamic relaxation carry on to a stable
+equilibrium. `Result.stable`, `Result.stability_eig` (the largest real
+part found: a growth rate per step, negative when stable) and
+`Result.escapes` report it. `stability=True` checks after dynamic
+relaxation too, `False` skips the check. Measured: a spring balloon
+started beyond its unstable branch, the catenoid between rings at
+H/R = 0.62 started on its unstable (thin necked) branch, and a gas bubble
+on FreeCAD's uneven OCC sphere mesh, where Newton found a tangentially
+unstable vertex arrangement, all end where dynamic relaxation ends. The
+check costs about one Newton step (0.1 to 0.5 s on 1000 to 2500
+vertices); leaving an unstable state costs a dynamic relaxation run
+(25 s for the OCC sphere bubble, whose stable state has a very soft
+mode). scipy is optional: `pip install formrelax[fast]` adds it.
 `python3 bench/run.py [-m auto|dr|newton] [case]` times the benchmark
 problems.
 
@@ -305,7 +321,7 @@ problems.
 - `relax(system, tol=1e-8, max_iter=100000, ...)` runs Newton steps or
   dynamic relaxation with kinetic damping (see "Solver methods") and
   returns a `Result` (positions, converged, iterations, residual, resets,
-  newton_steps). It stops when the largest residual force
+  newton_steps, stable, stability_eig, escapes). It stops when the largest residual force
   on any free particle is below `tol`, so the answer is a force
   equilibrium of the goals, not an artefact of the iteration count. The
   input system's positions are left alone unless `inplace=True`. A system
