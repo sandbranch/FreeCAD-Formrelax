@@ -1,10 +1,10 @@
-# FormRelax — Project Scope
+# FormRelax: Project Scope
 
 ## What this is
 
 **FormRelax** is a small, CAD-independent Python library implementing
 physics-based mesh relaxation (dynamic relaxation / position-based
-dynamics) for form-finding tensioned/membrane geometry — the same
+dynamics) for form-finding tensioned/membrane geometry: the same
 mathematical territory as Kangaroo2 (Rhino/Grasshopper), but written as
 a standalone module that can be called from FreeCAD's Python console,
 Blender's Python console, or a bare script, rather than being locked to
@@ -12,8 +12,8 @@ one host application.
 
 It exists because the polished tools in this space (Kangaroo2, K3-Tent,
 MPanel-Pro) are either host-locked (Kangaroo needs Rhino/Grasshopper) or
-commercial and closed (K3-Tent, MPanel). The underlying method — dynamic
-relaxation / mass-spring energy minimization — is published, open
+commercial and closed (K3-Tent, MPanel). The underlying method (dynamic
+relaxation / mass-spring energy minimization) is published, open
 engineering literature, not proprietary math. FormRelax is an original
 implementation of that published method, informed by Daniel Piker's
 openly published Kangaroo2 "Goals" reference code (constraint/energy
@@ -24,7 +24,7 @@ formulations), not a port or reverse-engineering of Kangaroo's actual
 
 Different geometry regime entirely: PaperFold works with developable
 flat patterns (no curvature to lose). FormRelax exists specifically for
-the harder problem — compound/double-curved surfaces (tent flies,
+the harder problem: compound/double-curved surfaces (tent flies,
 tensile membranes, molded pack panels) that must be *found* via physics
 simulation before they can even be approximately flattened. Keep these
 separate; don't let one absorb the other's concerns.
@@ -32,14 +32,14 @@ separate; don't let one absorb the other's concerns.
 ## Explicitly out of scope
 
 - **Not a CAD kernel.** FormRelax operates on simple mesh data (vertices,
-  edges/springs, anchors, goal/constraint definitions) — not FreeCAD
+  edges/springs, anchors, goal/constraint definitions), not FreeCAD
   Part/Sketch objects or Blender bpy mesh objects directly. Host-specific
   adapters (read geometry in, write relaxed result back out) live outside
   this library, in whichever tool is consuming it.
 - **Not a flattening/patterning tool.** FormRelax finds the 3D equilibrium
   shape. Turning that into 2D cutting patches (with the honest ~1-2%
   distortion accounting K3-Tent uses for double-curved patches) is a
-  separate downstream step — possibly a future companion tool, not part
+  separate downstream step, possibly a future companion tool, not part
   of this library.
 - **Not a full FEA replacement.** Dynamic relaxation gives a physically
   plausible equilibrium shape, not certified structural analysis. Don't
@@ -54,16 +54,16 @@ separate; don't let one absorb the other's concerns.
 
 Single pure-Python (+ NumPy) package, no host dependency:
 
-1. **Core data model** (`formrelax/core.py`) — particles (position, mass,
+1. **Core data model** (`formrelax/core.py`): particles (position, mass,
    fixed/free flag), springs/constraints (rest length, stiffness),
    anchors. Minimal, serializable, no CAD types anywhere in this layer.
-2. **Solver** (`formrelax/solver.py`) — the actual relaxation loop:
+2. **Solver** (`formrelax/solver.py`): the actual relaxation loop:
    iterative position updates minimizing total constraint energy
    (position-based dynamics per Müller et al., or classic dynamic
-   relaxation with velocity/kinetic damping — pick one to start, don't
+   relaxation with velocity/kinetic damping; pick one to start, don't
    build both at once). Should run and be tested with zero knowledge of
    what's consuming its output.
-3. **Goals** (`formrelax/goals/`) — individual constraint types as small,
+3. **Goals** (`formrelax/goals/`): individual constraint types as small,
    composable objects (`LengthGoal`, `AnchorGoal`, `PressureGoal`, ...),
    modeled after the shape of Piker's open Goals reference code, but
    written independently.
@@ -76,12 +76,12 @@ Single pure-Python (+ NumPy) package, no host dependency:
 ## Build order
 
 1. Core data model + a bare-bones solver implementing just `LengthGoal`
-   (springs) and `AnchorGoal` (fixed points) — enough to relax a flat
+   (springs) and `AnchorGoal` (fixed points), enough to relax a flat
    grid of points into a simple hanging-chain or catenary shape as the
    first sanity check. Verify against a known analytical result (a
-   catenary curve has a closed-form equation — use it as ground truth).
+   catenary curve has a closed-form equation; use it as ground truth).
 2. Extend to a small mesh (grid of quads/triangles) and relax into a
-   simple saddle/hypar shape — the classic minimal-surface test case,
+   simple saddle/hypar shape, the classic minimal-surface test case,
    comparable against published Kangaroo/dynamic-relaxation examples.
 3. Add a `PressureGoal` (for inflatable/pneumatic structures) once (1)
    and (2) are solid and tested.
@@ -92,32 +92,32 @@ Single pure-Python (+ NumPy) package, no host dependency:
    likely as a Geometry Nodes custom node group calling out to this
    module, or a simple bpy operator.
 6. Only after the above is proven: consider whether this warrants
-   becoming a real FreeCAD workbench (task panel, live preview) — same
+   becoming a real FreeCAD workbench (task panel, live preview), same
    "prove the core first" discipline as PaperFold and SnapCheck.
 
 ## Reference material (open, non-proprietary)
 
-- Müller, M. et al., "Position Based Dynamics" — the standard published
+- Müller, M. et al., "Position Based Dynamics": the standard published
   algorithm reference.
-- Dynamic relaxation with kinetic/viscous damping — Adriaenssens et al.
+- Dynamic relaxation with kinetic/viscous damping: Adriaenssens et al.
   (cited in Grasshopper forum discussions of Kangaroo's own method).
-- Force density method — the other classical form-finding approach
+- Force density method: the other classical form-finding approach
   (used historically for the Munich Olympic Stadium roof); worth knowing
   as an alternative to mass-spring relaxation if position-based dynamics
   proves too unstable for a given case.
-- Daniel Piker's open-sourced K2Goals repository — read as a *reference*
+- Daniel Piker's open-sourced K2Goals repository: read as a *reference*
   for how individual constraint/energy terms are typically formulated,
   not copied from.
-- COMPAS framework (compas_cem, thrust-network-analysis packages) —
+- COMPAS framework (compas_cem, thrust-network-analysis packages):
   worth checking before writing a given goal/solver piece from scratch;
   COMPAS's core is pure Python and may already have a usable
   implementation of what you're about to build. Don't reinvent what
-  COMPAS already provides well — either depend on it directly, or use
+  COMPAS already provides well; either depend on it directly, or use
   its implementation as the primary reference instead of Kangaroo's.
 
 ## Naming
 
-"FormRelax" — describes the operation (finding form via relaxation),
+"FormRelax" describes the operation (finding form via relaxation),
 consistent with PaperFold/SnapCheck naming register. Checked clear of
 collisions with existing GitHub/PyPI projects at time of naming.
 
