@@ -17,7 +17,7 @@ that and :func:`formrelax.relax` then moves on to a stable one.
 Jacobian ``J = dF/dx`` (forces, so it is minus the stiffness):
 
 * goals with a :meth:`~formrelax.goals.base.Goal.jacobian` give it
-  analytically (springs, cables, anchors, volume);
+  analytically (springs, cables, anchors, volume, both membranes, pressure);
 * goals with only a :meth:`~formrelax.goals.base.Goal.stencil` (which
   particles each element couples) get central finite differences, with
   particles grouped by a distance-2 colouring so that one force
@@ -50,6 +50,12 @@ DENSE_LIMIT = 3000
 #: flat start ones got 2 to 300 times faster. That is about 2000 unknowns in
 #: FreeCAD 1.1.4's flatpak (27 ms at 2000) and about 750 in Blender 5.2's snap
 #: (32 ms at 800; its numpy solves 3000 x 3000 in 1.8 s, FreeCAD's in 0.1 s).
+#: Re-measured with the analytic membrane Jacobians (2026-11-29): the easy
+#: cases now break even near a 20 ms solve in both hosts (FreeCAD: Newton wins
+#: on every case up to 1317 unknowns; Blender: 0.3 s behind at 867), so 25 ms
+#: stays. 100 ms would turn Blender's hencky12 / CST sheet 21 (12 s / 5.5 s) into
+#: 1.4 s / 1.1 s but cost up to 0.5 s on easy cases there and up to 4.6 s on
+#: FreeCAD's 1926 unknown bubbles.
 DENSE_SOLVE_BUDGET = 0.025
 #: BLAS threads for dense solves (when threadpoolctl is installed): a 24 thread
 #: OpenBLAS on a loaded machine took 0.8 s for a 1000 x 1000 solve, 8 threads 5 ms.

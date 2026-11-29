@@ -354,8 +354,7 @@ does not apply to it, nor to free floating systems; there the line
 search alone guards the steps, and a step it had to cut now shrinks the
 pseudo time step instead of growing it (a flattened gas bubble inflating
 to a sphere: 38 Newton steps, then 1079 dynamic relaxation iterations,
-4.4 s; now 13 steps, 0.7 s, still slower than dynamic relaxation's 0.3
-s). A flat soap film with the default membrane and no volume did not
+4.4 s; now 13 steps, 0.15 s, with dynamic relaxation at 0.3 s). A flat soap film with the default membrane and no volume did not
 creep: on edge cables with two corners lifted it takes 7 steps, a saddle
 on a fixed boundary 5. A held volume far from its target (a flat film
 that must hold a hemisphere) is first reached by a smooth bulge, the
@@ -375,38 +374,40 @@ the last column is the largest difference of any result from auto's):
 <!-- bench-table:start -->
 | case | nodes | dr | newton | auto | auto, no scipy | max difference |
 |---|---|---|---|---|---|---|
-| chain50_1e4 | 51 | 31472, 2.22 s | 20, 0.03 s | 20, 0.03 s | 20, 0.04 s | 1e-08 |
-| chain100_1e5 | 101 | 231978, 20.69 s | 26, 0.06 s | 26, 0.05 s | 26, 0.07 s | 3e-08 |
-| net21_1e4 | 441 | 997, 0.18 s | 3, 0.05 s | 3, 0.05 s | 3, 0.34 s | 3e-13 |
-| meshpart_bubble | 356 | 2449, 4.75 s | 15, 1.18 s | 15, 1.09 s | 15, 1.35 s | 3e-09 |
-| cube_bubble642 | 642 | 266, 0.74 s | 5, 0.70 s | 5, 0.73 s | 266, 1.12 s | 8e-11 |
-| cube_bubble2562 | 2562 | 426, 2.94 s | 5, 3.51 s | 5, 3.56 s | 426, 3.00 s | 4e-10 |
-| gas_bubble642 | 642 | 452, 0.79 s | 5, 0.62 s | 5, 0.62 s | 452, 0.80 s | 6e-10 |
-| scherk33 | 1089 | 501, 0.64 s | 5, 0.89 s | 5, 0.84 s | 501, 0.68 s | 4e-10 |
-| scherk65 | 4225 | 931, 3.33 s | 6, 2.80 s | 6, 3.05 s | 931, 3.40 s | 8e-10 |
-| pillow41 | 1681 | 716, 1.54 s | 5, 1.29 s | 5, 1.20 s | 716, 1.59 s | 1e-09 |
-| cst_pillow21 | 441 | 3043, 3.47 s | 8, 0.63 s | 8, 0.60 s | 8, 0.80 s | 6e-10 |
-| cap_flat12 | 469 | 377, 0.77 s | 5, 0.34 s | 5, 0.33 s | 5, 0.50 s | 2e-10 |
-| cap_flat24 | 1801 | 692, 3.28 s | 5, 1.33 s | 5, 1.31 s | 692, 3.35 s | 7e-10 |
-| cap_flat24_h05 | 1801 | 553, 2.90 s | 5, 1.44 s | 5, 1.41 s | 553, 2.93 s | 6e-10 |
-| cap_flat24_rings | 1801 | 656, 3.49 s | 5, 1.26 s | 5, 1.24 s | 656, 3.54 s | 5e-10 |
-| hencky_flat8 | 217 | 9042, 5.52 s | 10, 0.33 s | 10, 0.37 s | 10, 0.40 s | 2e-11 |
-| hencky_flat16 | 817 | 13600, 24.16 s | 11, 1.63 s | 11, 1.60 s | 13600, 25.79 s | 3e-11 |
-| cst_sheet_flat21 | 441 | 4971, 6.29 s | 10, 0.89 s | 10, 0.86 s | 10, 0.92 s | 1e-09 |
-| cable_film21 | 441 | 1519, 1.34 s | 7, 0.43 s | 7, 0.42 s | 7, 0.59 s | 6e-10 |
-| flat_bubble162 | 162 | 268, 0.29 s | 15 (13), 0.74 s | 15 (13), 0.74 s | 15 (13), 0.75 s | 7e-11 |
-| flat_bubble642 | 642 | 442, 0.86 s | 22 (16), 2.65 s | 22 (16), 2.70 s | 442, 0.82 s | 5e-10 |
+| chain50_1e4 | 51 | 31472, 2.54 s | 20, 0.04 s | 20, 0.03 s | 20, 0.04 s | 1e-08 |
+| chain100_1e5 | 101 | 231978, 20.41 s | 26, 0.05 s | 26, 0.05 s | 26, 0.06 s | 3e-08 |
+| net21_1e4 | 441 | 997, 0.17 s | 3, 0.05 s | 3, 0.05 s | 3, 0.29 s | 3e-13 |
+| meshpart_bubble | 356 | 2449, 4.29 s | 15, 0.31 s | 15, 0.32 s | 15, 1.39 s | 3e-09 |
+| cube_bubble642 | 642 | 266, 0.66 s | 5, 0.31 s | 5, 0.30 s | 266, 0.97 s | 8e-11 |
+| cube_bubble2562 | 2562 | 426, 3.12 s | 5, 3.50 s | 5, 3.34 s | 426, 3.14 s | 4e-10 |
+| gas_bubble642 | 642 | 452, 0.83 s | 5, 0.32 s | 5, 0.31 s | 452, 0.80 s | 6e-10 |
+| scherk33 | 1089 | 501, 0.59 s | 5, 0.52 s | 5, 0.45 s | 501, 0.66 s | 4e-10 |
+| scherk65 | 4225 | 931, 3.09 s | 6, 2.46 s | 6, 2.29 s | 931, 2.92 s | 8e-10 |
+| pillow41 | 1681 | 716, 1.38 s | 5, 1.01 s | 5, 0.81 s | 716, 1.37 s | 1e-09 |
+| cst_pillow21 | 441 | 3043, 3.53 s | 8, 0.10 s | 8, 0.10 s | 8, 0.37 s | 6e-10 |
+| cap_flat12 | 469 | 377, 0.73 s | 5, 0.14 s | 5, 0.13 s | 5, 0.47 s | 2e-10 |
+| cap_flat24 | 1801 | 692, 3.15 s | 5, 0.83 s | 5, 0.90 s | 692, 3.09 s | 7e-10 |
+| cap_flat24_h05 | 1801 | 553, 2.49 s | 5, 0.89 s | 5, 0.93 s | 553, 2.54 s | 6e-10 |
+| cap_flat24_rings | 1801 | 656, 3.02 s | 5, 0.96 s | 5, 0.84 s | 656, 3.25 s | 5e-10 |
+| hencky_flat8 | 217 | 9042, 5.32 s | 10, 0.08 s | 10, 0.08 s | 10, 0.12 s | 2e-11 |
+| hencky_flat16 | 817 | 13600, 23.64 s | 11, 0.56 s | 11, 0.54 s | 13600, 25.26 s | 3e-11 |
+| cst_sheet_flat21 | 441 | 4971, 5.89 s | 10, 0.17 s | 10, 0.15 s | 10, 0.44 s | 1e-09 |
+| cable_film21 | 441 | 1519, 1.16 s | 7, 0.14 s | 7, 0.14 s | 7, 0.55 s | 6e-10 |
+| flat_bubble162 | 162 | 268, 0.26 s | 15 (13), 0.15 s | 15 (13), 0.15 s | 15 (13), 0.24 s | 7e-11 |
+| flat_bubble642 | 642 | 442, 0.79 s | 22 (16), 1.18 s | 22 (16), 1.15 s | 442, 0.74 s | 5e-10 |
 <!-- bench-table:end -->
 
 Measured 2026-11-29 on a 24 thread machine shared with other jobs (load
 average about 10), system numpy with threadpoolctl (so dense solves ran
 with 8 BLAS threads; no environment variables set). The "auto, no scipy"
 column includes the one-off solve probe (up to 0.4 s, e.g. net21 and
-cube_bubble642, the first cases of their size). Newton loses where the
-shape changes a lot and dynamic relaxation needs few iterations: the
-flattened gas bubbles inflate to spheres in 13 to 16 Newton steps of
-40 to 120 ms each (the membrane's Jacobian comes from finite
-differences), against 270 to 440 cheap iterations.
+cube_bubble642, the first cases of their size). Every goal has an
+analytic Jacobian (the membranes and pressure got theirs 2026-11-29; the
+finite difference Jacobian they used before cost 25 to 180 ms per step,
+the analytic one 1 to 75 ms, 4 to 25 times less on meshes up to 1800
+nodes), so a Newton step costs mostly its factorisation. Newton still loses where the shape changes a lot and
+dynamic relaxation needs few iterations: the larger flattened gas bubble
+inflates to a sphere in 16 Newton steps against 440 cheap iterations.
 
 ## Concepts
 

@@ -59,6 +59,83 @@ def test_analytic_jacobians_match_finite_differences(make):
     assert np.abs(Ja - Jf).max() < 1e-7 * max(1.0, np.abs(Jf).max())
 
 
+def _cs_jacobian(goal, x, h=1e-30):
+    """Complex step Jacobian (Squire and Trapp 1998): no subtraction, so exact to rounding."""
+    n = len(x)
+    J = np.zeros((3 * n, 3 * n))
+    for k in range(3 * n):
+        xc = x.astype(complex)
+        xc.reshape(-1)[k] += 1j * h
+        f = np.zeros_like(xc)
+        goal.accumulate(xc, f, np.zeros(n, complex))
+        J[:, k] = f.imag.reshape(-1) / h
+    return J
+
+
+def _surface_mesh(kind):
+    """Test surfaces: closed, regular grid and random Delaunay with free edges, two boundary loops, flat."""
+    rng = np.random.default_rng(3)
+    if kind == "closed":
+        return _sphere()
+    if kind == "closed_fine":
+        return _sphere(2, seed=4)
+    if kind in ("grid", "flat"):
+        p = fr.grid(7, 7, size=(1.0, 1.2))[0]
+        if kind == "grid":
+            p[:, 2] = 0.2 * rng.normal(size=len(p))
+        return p, fr.mesh.grid_faces(7, 7)
+    if kind == "delaunay":
+        spatial = pytest.importorskip("scipy.spatial")
+        P = np.vstack([[[0, 0], [1, 0], [1, 1], [0, 1]], rng.uniform(0, 1, (60, 2))])
+        f = spatial.Delaunay(P).simplices
+        u, v = P[f[:, 1]] - P[f[:, 0]], P[f[:, 2]] - P[f[:, 0]]
+        f[u[:, 0] * v[:, 1] - u[:, 1] * v[:, 0] < 0] = f[u[:, 0] * v[:, 1] - u[:, 1] * v[:, 0] < 0][:, [0, 2, 1]]
+        z = 0.1 * np.sin(3 * P[:, 0]) * np.cos(2 * P[:, 1]) + 0.02 * rng.normal(size=len(P))
+        return np.column_stack([P, z]), f
+    if kind == "tube":  # open cylinder: two free boundary loops
+        nt, nz = 10, 5
+        th = np.linspace(0, 2 * np.pi, nt, endpoint=False)
+        p = np.array([[np.cos(t), np.sin(t), z] for z in np.linspace(-0.6, 0.6, nz) for t in th])
+        p += 0.05 * rng.normal(size=p.shape)
+        idx = np.arange(nt * nz).reshape(nz, nt)
+        a, b = idx[:-1], np.roll(idx[:-1], -1, axis=1)
+        c, d = idx[1:], np.roll(idx[1:], -1, axis=1)
+        f = np.vstack([np.column_stack([a.ravel(), b.ravel(), d.ravel()]),
+                       np.column_stack([a.ravel(), d.ravel(), c.ravel()])])
+        return p, f
+    raise ValueError(kind)
+
+
+_SURFACE_GOALS = {
+    "membrane": lambda x, f: fr.MembraneGoal(f, np.linspace(0.8, 1.5, len(f))),
+    "membrane_q03": lambda x, f: fr.MembraneGoal(f, np.linspace(0.8, 1.5, len(f)), tangential=0.3),
+    "membrane_plain": lambda x, f: fr.MembraneGoal(f, np.linspace(0.8, 1.5, len(f)), tangential=None),
+    "cst": lambda x, f: fr.CSTMembraneGoal(f, np.linspace(1, 2, len(f)), 0.3, 1.0, prestress=0.1,
+                                           reference=x * np.array([0.9, 1.05, 0.95])),
+    "pressure": lambda x, f: fr.PressureGoal(f, np.linspace(-1, 2, len(f))),
+}
+
+
+@pytest.mark.parametrize("kind", ["closed", "closed_fine", "grid", "flat", "delaunay", "tube"])
+@pytest.mark.parametrize("goal_name", list(_SURFACE_GOALS))
+def test_surface_goal_jacobians_are_exact(goal_name, kind):
+    """Analytic membrane, CST and pressure Jacobians: rounding level against complex steps,
+    and within the finite difference error of the coloured Jacobian Newton used before."""
+    x, f = _surface_mesh(kind)
+    goal = _SURFACE_GOALS[goal_name](x, f)
+    goal.bind(fr.ParticleSystem(x))
+    Ja = _dense(goal.jacobian(x), len(x))
+    Jc = _cs_jacobian(goal, x)
+    scale = np.abs(Jc).max()
+    assert np.abs(Ja - Jc).max() < 5e-15 * scale
+    span = float(np.ptp(x, axis=0).max())
+    plan = nw._FDPlan([goal], len(x))
+    Jf = _dense(plan.coo(x, 6e-6 * span), len(x))  # the step NewtonSolver used
+    # Finite differences themselves: 1e-10 relative on smooth meshes, 3e-6 near
+    # the random Delaunay mesh's slivers (curvature ~ 1/A).
+    assert np.abs(Ja - Jf).max() < (1e-5 if kind == "delaunay" else 1e-8) * scale
+
+
 def test_volume_constraint_hessian_matches_finite_differences():
     x, f = _sphere()
     g = fr.VolumeGoal(f, "constant")

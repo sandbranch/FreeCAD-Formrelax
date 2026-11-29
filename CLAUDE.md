@@ -1215,3 +1215,84 @@ CI for e328b66 passed (all four jobs); nothing CI-only was needed.
   makes Newton 1.2 to 3x slower than DR on easy membrane problems, with or
   without scipy); the host bench data files are not kept in the repo (rerun
   `bench/host_bench.py`, about 4 min in FreeCAD, 9 min in Blender).
+
+### Analytic membrane, CST and pressure Jacobians (2026-11-29)
+
+CI for b85b8ce passed (all four jobs); nothing CI-only was needed.
+
+- `MembraneGoal.jacobian` (default projected membrane with mesh control,
+  free edge handling, and the plain `tangential=None` area gradient),
+  `CSTMembraneGoal.jacobian` and `PressureGoal.jacobian`: derivations in
+  the module docstrings of `goals/membrane.py` and `goals/cst.py`. The
+  projected membrane: every block is a per row vertex 3x3 matrix times a per
+  element block (`nu nu^T` on the area Hessian blocks, `W Q` on the `[e_l]x`
+  blocks from the turning vertex normal, `I - nu nu^T` on the net Laplacian;
+  free edge rows swap in `I - t t^T`, the boundary net with `t t^T`, and the
+  turning boundary tangent). All batched 3x3 matmuls (einsum was 1.6x
+  slower), COO triplets. No goal uses finite differences any more; `_FDPlan`
+  stays, as the test reference and for user goals with only `stencil()`.
+- Verified: against complex step derivatives (no subtraction, so exact to
+  rounding) relative error 2e-16 to 6e-16 on closed spheres (2 sizes), a
+  regular grid and a random Delaunay mesh with free edges, a flat grid and an
+  open tube (two boundary loops), for the membrane (tangential 1, 0.3, None),
+  CST (prestress, anisotropic reference) and pressure. For that the force
+  code takes complex positions: `_norm` (sqrt of einsum) instead of
+  `np.linalg.norm`, `scatter_add` splits complex values, membrane work arrays
+  take `x.dtype`. Against the coloured finite difference Jacobian Newton used
+  before (h = 6e-6 extent): 3e-11 to 5e-10 relative on smooth meshes, 3e-6
+  near the random Delaunay mesh's slivers (the finite differences' own error;
+  it scales as h^2). Test `test_surface_goal_jacobians_are_exact` (30 cases,
+  3 s) checks both.
+- Same results: every bench case with Newton (scipy) before vs after: the
+  same iterations and Newton steps, positions within 1e-11 (after rigid
+  placement for free bodies, else 1.4e-7 is the gauge), most 1e-15.
+  Stability check: `stable` identical on every case, `stability_eig` within
+  2e-8 to 4e-5 relative (the old finite difference noise). README table max
+  differences unchanged (1e-8 / 3e-8 chains, 3e-9 or less elsewhere).
+- Per step Jacobian (bench, scipy, this machine at load 10 to 12; final
+  code): meshpart bubble 50 -> 6 ms, cube bubble 642 63 -> 10, Scherk 33
+  61 -> 10, cst_pillow21 60 -> 2.7, Hencky 16 86 -> 4.7, CST sheet 21 65 ->
+  2.6, cable film 40 -> 3.9, flat bubble 162 34 -> 2.2, cap_flat24 104 -> 23.
+  The largest meshes are memory bound and noisy: back to back in one process,
+  membrane (+ pressure) analytic vs coloured finite differences: Scherk 65
+  61 to 135 ms vs 147 to 153 (1.1M triplets), cube bubble 2562 35 vs 139,
+  pillow41 22 to 27 vs 96, Scherk 33 10 vs 51. Batched matmul instead of
+  einsum: 1.6x on the Jacobian itself.
+  Total time, newton: meshpart bubble 1.06 -> 0.39 s, cube 642 0.70 -> 0.35,
+  Scherk 33 0.51 -> 0.22, cst_pillow21 0.62 -> 0.11, cap_flat12 0.34 ->
+  0.13, Hencky 8 0.32 -> 0.085, Hencky 16 1.58 -> 0.63, CST sheet 21 0.85 ->
+  0.15, cable film 0.42 -> 0.12, flat bubble 162 0.66 -> 0.155 (now faster
+  than DR's 0.26 s), flat bubble 642 2.45 -> 1.17, cap_flat24 1.01 -> 0.58;
+  1.0 to 1.3x on cube 2562, Scherk 65, pillow41, where the sparse LU
+  dominates. Test suite 35 s -> 22 s (`=newton` 22 s, `=dr` 44 s), slow set
+  70 s -> 57 s. README table regenerated.
+- Hosts (bench/host_bench.py, memory capped, one at a time; old code from a
+  worktree of b85b8ce with newton and auto only): Jacobian per step in
+  FreeCAD 1.1.4 flatpak 23 to 124 ms -> 0.9 to 17 ms, in Blender 5.2.5 snap
+  16 to 118 ms -> 0.7 to 11 ms. Dense Newton total, FreeCAD: Scherk 13
+  0.28 -> 0.09 s, Hencky 6/8/12 3.8/3.0/2.4x, CST sheet 13/21 2.8/2.3x,
+  cst_pillow 13/21 3.3/2.3x, flat bubble 162 1.02 -> 0.31 s, meshpart
+  1.61 -> 0.83 s; Blender similar up to its limit (Hencky 6 3.1x, cst_pillow13
+  2.5x, flat bubble 162 2.1x). Above about 1500 unknowns the dense
+  factorisation dominates and nothing changed (noise of +-50% there between
+  repeated runs, the machine is shared). In FreeCAD Newton is now faster than
+  DR on every case up to 1317 unknowns, also the easy ones that were 1.2 to
+  1.7x slower before (Scherk 13 0.09 vs DR 0.15 s, Scherk 19 0.20 vs 0.22).
+- Budget re-analysis (scratch script simulating auto for budgets 10 to 1000
+  ms from the dr and newton runs, plus a repeat of the cases near the
+  limit): the easy cases break even near a 20 ms solve in both hosts
+  (FreeCAD around 1300 to 1500 unknowns, Blender between 507 and 867), so
+  `DENSE_SOLVE_BUDGET` stays at 25 ms (comment updated). Trade-off if David
+  wants it: 100 ms would give Blender hencky12 12.4 -> 1.4 s, cst_sheet21
+  5.5 -> 1.1, cst_pillow21 3.5 -> 1.0, meshpart 4.5 -> 1.9 (total over the 34
+  cases 85 -> 77 s) at up to +0.5 s on easy cases (net21, scherk19,
+  cap_rings12); in FreeCAD it would include the 1926 to 2500 unknown cases:
+  total 59 -> 38 s (hencky16 23.6 -> 2.7, cst_sheet29 13 -> 3.8) but flat
+  bubble 642 +4.6 s, Scherk 31 +3.7 s.
+- Hosts re-checked: ALL FREECAD CHECKS PASSED, ALL BLENDER CHECKS PASSED.
+- Open: the dense path's per step cost is now the assembly of K (a size^2
+  bincount) and the solve, and the stability check inverts K twice
+  (`many=True`, about 3 solves each); an LU with reused factors (numpy has
+  none without scipy) or fewer stability solves would lower the dense limit's
+  fixed cost. With scipy, the big cases are sparse LU bound (cube 2562: 3.3 s
+  of which Jacobian 0.34 s).

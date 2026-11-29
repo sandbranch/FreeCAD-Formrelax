@@ -39,7 +39,10 @@ def scatter_add(out: np.ndarray, idx: np.ndarray, values: np.ndarray) -> None:
     times faster for this pattern.
     """
     n = out.shape[0]
-    if out.ndim == 1:
+    if np.iscomplexobj(values):  # complex step derivatives in the tests
+        scatter_add(out.real, idx, values.real)
+        scatter_add(out.imag, idx, values.imag)
+    elif out.ndim == 1:
         out += np.bincount(idx, weights=values, minlength=n)
     else:
         for c in range(out.shape[1]):
@@ -53,6 +56,11 @@ def _scatter_block(out: np.ndarray, idx: np.ndarray, blocks: np.ndarray) -> None
     acc = out.reshape(n, 9)
     for c in range(9):
         acc[:, c] += np.bincount(idx, weights=flat[:, c], minlength=n)
+
+
+def _norm(v: np.ndarray) -> np.ndarray:
+    """Row norms of (k, 3) ``v``; analytic in ``v``, so complex step derivatives work through it."""
+    return np.sqrt(np.einsum("ij,ij->i", v, v))
 
 
 def _broadcast(value, n: int) -> np.ndarray:

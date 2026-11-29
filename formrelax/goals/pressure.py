@@ -78,6 +78,19 @@ class PressureGoal(Goal):
             scatter_add(force, self.faces[:, k], fv)
             scatter_add(stiffness, self.faces[:, k], s)
 
+    def jacobian(self, x):
+        """Analytic ``dF/dx``: every corner's force is ``p/6 m`` with ``dm/dx_l = [e_l]x``."""
+        from ..newton import block_coo, skew
+
+        f = self.faces
+        a, b, c = x[f[:, 0]], x[f[:, 1]], x[f[:, 2]]
+        E = np.stack([c - b, a - c, b - a], axis=1)  # edge opposite each corner
+        SE = (self.pressure / 6.0)[:, None, None, None] * skew(E.reshape(-1, 3)).reshape(-1, 3, 3, 3)
+        blocks = np.broadcast_to(SE[:, None], (len(f), 3, 3, 3, 3)).reshape(-1, 3, 3)
+        ri = np.repeat(f, 3, axis=1).reshape(-1)
+        ci = np.tile(f, (1, 3)).reshape(-1)
+        return block_coo(ri, ci, blocks)
+
     def stencil(self):
         return self.faces
 

@@ -1,4 +1,24 @@
-"""CSTMembraneGoal: elastic membrane of constant strain triangles."""
+"""CSTMembraneGoal: elastic membrane of constant strain triangles.
+
+Analytic Jacobian (``CSTMembraneGoal.jacobian``)
+------------------------------------------------
+
+Per face, ``F = sum_k x_k g_k^T`` (``g_k`` the reference shape function
+gradients, 2-vectors), ``E = (F^T F - I) / 2``, ``S = lam tr(E) I + 2 mu E +
+s0 I`` (``lam``, ``mu`` including the thickness) and ``f_k = -A0 F S g_k``.
+Moving ``x_l`` by ``d``: ``dF = d g_l^T``, ``dE = (w g_l^T + g_l w^T) / 2``
+with ``w = F^T d``, ``tr dE = u_l . d`` with ``u_l = F g_l``. Then
+
+    df_k = -A0 (d (g_k . S g_l) + F dS g_k),
+    F dS g_k = lam u_k (u_l . d) + mu ((g_k . g_l) F F^T d + u_l (u_k . d)),
+
+so the block is
+
+    K_kl = -A0 ((g_k . S g_l) I + lam u_k u_l^T + mu (g_k . g_l) F F^T
+                + mu u_l u_k^T),
+
+with ``K_lk = K_kl^T`` (the Hessian of minus the energy).
+"""
 
 from __future__ import annotations
 
@@ -127,6 +147,31 @@ class CSTMembraneGoal(Goal):
         gsum = self._gnorm.sum(axis=1)
         for k in range(3):
             scatter_add(stiffness, self.faces[:, k], coef * self._gnorm[:, k] * gsum)
+
+    def jacobian(self, x):
+        """Analytic ``dF/dx`` as COO triplets (derivation in the class docstring)."""
+        from ..newton import block_coo
+
+        F, E = self._kinematics(x)
+        S = self._stress(E)
+        nu, t = self.poisson, self.thickness
+        lam = self.young * nu / (1.0 - nu * nu) * t
+        mu = self.young / (2.0 * (1.0 + nu)) * t
+        G = self._G  # (F, 3, 2)
+        U = np.einsum("fij,fkj->fki", F, G)  # u_k = F g_k, (F, 3, 3)
+        gSg = np.einsum("fki,fij,flj->fkl", G, S, G)
+        gg = np.einsum("fki,fli->fkl", G, G)
+        FFt = np.einsum("fij,fkj->fik", F, F)
+        I3 = np.eye(3)
+        K = (gSg[:, :, :, None, None] * I3
+             + lam[:, None, None, None, None] * np.einsum("fka,flb->fklab", U, U)
+             + mu[:, None, None, None, None] * (gg[:, :, :, None, None] * FFt[:, None, None]
+                                                + np.einsum("fla,fkb->fklab", U, U)))
+        K *= -self._A0[:, None, None, None, None]
+        f = self.faces
+        ri = np.repeat(f, 3, axis=1).reshape(-1)
+        ci = np.tile(f, (1, 3)).reshape(-1)
+        return block_coo(ri, ci, K.reshape(-1, 3, 3))
 
     def stencil(self):
         return self.faces
