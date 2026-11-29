@@ -47,6 +47,9 @@ AUTO_DENSE_LIMIT = 1000
 #: An eigenvalue of ``J v = lambda M v`` (fictitious masses) with real part above
 #: this counts as unstable; see :meth:`NewtonSolver.stability`.
 STABILITY_TOL = 1e-8
+#: Shift of the second stability run (a growth rate per explicit step; the
+#: Gershgorin masses keep the eigenvalues within about 2 of zero).
+PROBE_SIGMA = 1.0
 
 try:  # optional
     import scipy.sparse as _sp
@@ -287,7 +290,11 @@ class NewtonSolver:
         _, sv, Vt = np.linalg.svd(C, full_matrices=True)
         sv = np.concatenate([sv, np.zeros(6 - len(sv))])
         null = Vt[sv <= 1e-10 * max(scale, 1.0)]
-        return [(np.tensordot(c, G, axes=1), c @ W) for c in null]
+        out = [(np.tensordot(c, G, axes=1), c @ W) for c in null]
+        # A rotation about an axis every particle lies on (a straight cable between
+        # two anchors) moves nothing: as a gauge row it would be zero and make the
+        # bordered system singular (the stability check then silently failed).
+        return [(g, w) for g, w in out if np.abs(g).max() > 1e-9 * max(scale, 1.0)]
 
     # -- step -------------------------------------------------------------------
 
@@ -300,7 +307,7 @@ class NewtonSolver:
         solve = self.factor(x, A, multipliers, rigid_weights, shift)
         return None if solve is None else solve(R)
 
-    def factor(self, x, A, multipliers, rigid_weights=None, shift=None, many=False, regularize=True):
+    def factor(self, x, A, multipliers, rigid_weights=None, shift=None, many=False, regularize=True, jac=None):
         """Factorise the bordered system at ``x``; returns ``solve(R) -> dx`` (or None on failure).
 
         ``solve(R)`` returns the ``dx`` (N, 3) with ``(J - shift) dx + borders = -R`` on the
@@ -308,9 +315,10 @@ class NewtonSolver:
         will follow (the dense path then inverts once instead of solving each time).
         ``regularize=False``: no ``eps I`` for a singular gauge (the caller's
         ``shift`` already makes the matrix regular), so no refinement either.
+        ``jac``: :meth:`jacobian` at ``x``, if the caller has it already.
         """
         n, N3 = self.n, 3 * self.n
-        rows, cols, vals, low = self.jacobian(x, multipliers)
+        rows, cols, vals, low = self.jacobian(x, multipliers) if jac is None else jac
         if shift is not None:
             # J - M: the implicit (pseudo-transient) step's mass term, one
             # number or one 3x3 block per particle.
@@ -450,7 +458,7 @@ class NewtonSolver:
 
     # -- stability ----------------------------------------------------------------
 
-    def stability(self, x, A, multipliers, rigid_weights, mass, nev=6, krylov=40, seed=0):
+    def stability(self, x, A, multipliers, rigid_weights, mass, nev=6, krylov=40, seed=0, sigma=-1e-9, jac=None):
         """Eigenvalues of ``J v = lambda M v`` on the allowed motions nearest zero.
 
         ``mass``: one fictitious mass per particle (``M``), which makes ``lambda``
@@ -470,17 +478,21 @@ class NewtonSolver:
         parts count, not the symmetric part (which is positive at stable
         states too; see :func:`formrelax.relax`).
 
+        ``sigma``: the shift (default just left of zero). ``nev``: how many of
+        the converged Ritz pairs with the largest magnitude to return (None:
+        all converged ones). ``jac``: :meth:`jacobian` at ``x`` (computed if None).
+
         Returns ``(lam, modes)``: converged eigenvalues (complex, sorted by
         decreasing real part) and their modes ``(k, N, 3)`` (real parts), or
         ``None`` if the factorisation fails.
         """
         n = self.n
         mass = np.asarray(mass, float)
-        sigma = -1e-9
         # J - sigma M with sigma < 0 is regular along the rigid motions too, so
         # the gauge needs no eps regularisation (whose refinement converged
         # slowly here: 20 sweeps per solve on a soft 2562 vertex bubble).
-        solve = self.factor(x, A, multipliers, rigid_weights, shift=sigma * mass, many=True, regularize=False)
+        solve = self.factor(x, A, multipliers, rigid_weights, shift=sigma * mass, many=True, regularize=False,
+                            jac=jac)
         if solve is None:
             return None
         Mv = np.repeat(mass, 3)
@@ -522,7 +534,9 @@ class NewtonSolver:
         theta, Y = np.linalg.eig(H[:k, :k])
         Y /= np.linalg.norm(Y, axis=0)
         resid = np.abs(H[k, k - 1] * Y[k - 1]) if k == m else np.zeros(k)
-        good = (resid <= 1e-6 * np.abs(theta)) & (np.abs(theta) > 0.0)
+        # Ritz values at roundoff size (an invariant subspace marks every
+        # residual zero) would map to eigenvalues of 1e16: not eigenvalues.
+        good = (resid <= 1e-6 * np.abs(theta)) & (np.abs(theta) > 1e-10 * np.abs(theta).max())
         order = np.argsort(-np.abs(theta))
         order = [i for i in order if good[i]][:nev]
         lam = sigma + 1.0 / theta[order]

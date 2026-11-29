@@ -78,7 +78,8 @@ Stability (``stability="auto"``)
 Newton steps converge to the equilibrium nearby, stable or not; dynamic
 relaxation leaves unstable ones, since it follows the fictitious motion.
 So after Newton converges the solver checks the eigenvalues of
-``J v = lambda M v`` nearest zero; if one has a positive real part it
+``J v = lambda M v`` nearest zero and, shifted to the right, any with a
+positive real part further out; if one has a positive real part it
 pushes the state along the unstable modes and lets dynamic relaxation
 find a stable equilibrium (see the ``stability`` parameter).
 """
@@ -162,6 +163,7 @@ def relax(
     stability="auto",
     max_escapes=3,
     escape_size=1e-3,
+    escape="push",
 ) -> Result:
     """Relax ``system`` to static equilibrium.
 
@@ -228,9 +230,13 @@ def relax(
         Newton: sparse LU from scipy, or dense numpy.
     stability : ``"auto"``, True or False
         Check that the converged state is stable: the eigenvalues of
-        ``J v = lambda M v`` nearest zero (``J`` the force Jacobian on the
-        allowed motions, ``M`` the dynamic relaxation masses), found by
-        shift and invert Arnoldi (:meth:`formrelax.newton.NewtonSolver.stability`).
+        ``J v = lambda M v`` (``J`` the force Jacobian on the allowed
+        motions, ``M`` the dynamic relaxation masses) by shift and invert
+        Arnoldi (:meth:`formrelax.newton.NewtonSolver.stability`), once
+        shifted just left of zero (the softest modes) and, if that finds
+        nothing unstable, once at ``PROBE_SIGMA`` = 1 (an unstable
+        eigenvalue far from zero, which very soft stable modes can keep
+        from converging in the first run).
         ``J`` is not symmetric (the membrane mesh control is not an energy
         gradient), so the test is on the real parts of its eigenvalues, not
         on its symmetric part, which is indefinite at stable states too (the
@@ -243,12 +249,22 @@ def relax(
         checked again (at most ``max_escapes`` times). ``"auto"``
         (default): after Newton steps converged. True: also after dynamic
         relaxation. Reported in ``Result.stable``, ``Result.stability_eig``
-        and ``Result.escapes``. Costs about one Newton step plus 40
-        triangular solves.
+        and ``Result.escapes``. Costs about one Jacobian plus two
+        factorisations with 40 triangular solves each.
     max_escapes : int
         Unstable states to leave before reporting one as it is.
     escape_size : float
         Size of the push along the unstable modes, relative to the extent.
+    escape : ``"push"`` or ``"restart"``
+        How to leave the first unstable state. ``"push"`` (default): along
+        its unstable modes, as above. ``"restart"``: dynamic relaxation from
+        the starting shape, falling back to the push if that does not
+        converge. Faster when Newton found a merely unstable mesh arrangement
+        that dynamic relaxation from the start avoids (the OCC sphere bubble:
+        6.9 s instead of 27 s), but where the start itself leads nowhere (a
+        catenoid started on its unstable branch pinches off, a balloon beyond
+        its unstable branch blows up) it costs a whole failed run first, so
+        it is not the default.
 
     Notes
     -----
@@ -560,6 +576,7 @@ def relax(
                 return "diverged"
         return None
 
+    x_start = x.copy()
     if newton is not None:
         newton_phase()
         if not converged and not stopped:
@@ -580,6 +597,8 @@ def relax(
     stable = None
     stability_eig = None
     escapes = 0
+    if escape not in ("push", "restart"):
+        raise ValueError("escape must be 'push' or 'restart'")
     if stability not in ("auto", True, False):
         raise ValueError("stability must be 'auto', True or False")
     check = stability is True or (stability == "auto" and newton_steps > 0)
@@ -589,18 +608,34 @@ def relax(
         checker = NewtonSolver(goals, n, x, fixed, slide_idx, slide_P, con_goals, linear_solver)
         if not checker.available:
             checker = None
-    from .newton import STABILITY_TOL
+    from .newton import PROBE_SIGMA, STABILITY_TOL
     while check and converged and not stopped and checker is not None:
         # One metric for every path: the dynamic relaxation masses (scalar
         # Gershgorin bounds, or blocks when asked for), whichever method ran last.
         use_block = masses == "block" and has_block
         R, m = evaluate(x)
+        args = (x, state["A"] if con_goals else None, state["lam"], m.scalar if use_rigid else None, m.scalar)
         with np.errstate(all="ignore"):
-            out = checker.stability(x, state["A"] if con_goals else None, state["lam"],
-                                    m.scalar if use_rigid else None, m.scalar)
+            jac = checker.jacobian(x, state["lam"])  # shared by both runs below
+            out = checker.stability(*args, nev=None, jac=jac)
         if out is None or len(out[0]) == 0:
             break
         lam, modes = out
+        if not (lam.real > STABILITY_TOL).any():
+            # Shift and invert near zero finds the softest modes; an unstable
+            # eigenvalue far from zero can stay unconverged behind very soft
+            # stable modes (a 301 node chain with a repelled middle node: +0.46
+            # missed, softest mode -2.2e-4). A second run shifted to the right,
+            # sigma = PROBE_SIGMA, separates every eigenvalue with a positive
+            # real part from the stable cluster.
+            with np.errstate(all="ignore"):
+                far = checker.stability(*args, nev=None, sigma=PROBE_SIGMA, jac=jac)
+            if far is not None and (far[0].real > STABILITY_TOL).any():
+                keep = far[0].real > STABILITY_TOL
+                lam = np.concatenate([far[0][keep], lam])
+                modes = np.concatenate([far[1][keep], modes])
+                by = np.argsort(-lam.real)
+                lam, modes = lam[by], modes[by]
         stability_eig = float(lam.real[0])
         bad = lam.real > STABILITY_TOL
         stable = not bool(bad.any())
@@ -624,17 +659,25 @@ def relax(
         # +d only half of them failed the OCC sphere: its slow escape needs
         # about 11 700 dynamic relaxation iterations.)
         span_cap = 10.0 * span
-        for sign in (1.0, -1.0):
-            x = x0.copy()
-            x[free] += sign * d[free]
-            if con_goals:
-                correct(x)
+        # escape="restart": first try dynamic relaxation from the starting shape
+        # (once); if that does not converge, push as usual with what is left.
+        tries = ((0.0,) if escape == "restart" and escapes == 1 else ()) + (1.0, -1.0)
+        for sign in tries:
+            if sign == 0.0:
+                x = x_start.copy()
+            else:
+                x = x0.copy()
+                x[free] += sign * d[free]
+                if con_goals:
+                    correct(x)
             use_block = masses == "block" and has_block
             R, m = evaluate(x)
             residual = float(np.sqrt((R * R).sum(axis=1)).max())
             converged = residual < tol
             outcome = dr_phase(diverge_span=span_cap)
-            if converged or stopped or outcome != "diverged":
+            if converged or stopped:
+                break
+            if sign != 0.0 and outcome != "diverged":
                 break
         if not converged:
             # No way out found: report the (unstable) equilibrium found first.

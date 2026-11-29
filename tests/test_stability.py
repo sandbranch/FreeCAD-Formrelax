@@ -90,6 +90,20 @@ def test_balloon_unstable_branch_is_detected_and_left():
     assert r.stability_eig < 0 and lam_s < 0
 
 
+def test_restart_escape_falls_back_to_the_push():
+    """escape="restart": dynamic relaxation from the start, 1.02 x the unstable
+    edge, blows the balloon up (no equilibrium outwards); the runaway test stops
+    it and the usual push along the breathing mode leads to the stable root."""
+    p = 1.05
+    _, L0 = _balloon(p, 1.0)[1:]
+    a_s, a_u = _roots(p, L0)
+    s, e, _ = _balloon(p, 1.02 * a_u / L0)
+    r = fr.relax(s, tol=1e-12, method="auto", escape="restart")
+    assert r.converged and r.stable and r.escapes == 1 and abs(_edge(r.positions, e) - a_s) < 1e-10
+    with pytest.raises(ValueError):
+        fr.relax(_balloon(p, 1.0)[0], escape="flow")
+
+
 def test_balloon_stable_root_softens_towards_the_limit_pressure():
     eigs = []
     for p in (0.5, 1.0, 1.08):
@@ -237,6 +251,18 @@ def _dense_eigs(A):
 
 
 @pytest.mark.slow
+def test_occ_sphere_restart_escape():
+    """escape="restart" on the OCC sphere: dynamic relaxation from the start
+    instead of from the pushed unstable state, 6.9 s instead of 27 s here."""
+    ref = fr.relax(_occ_sphere(), tol=1e-10, max_iter=20_000, method="dr")
+    r = fr.relax(_occ_sphere(), tol=1e-10, max_iter=20_000, method="auto", escape="restart")
+    d = _aligned(r.positions, ref.positions)
+    print(f"\nOCC sphere, restart escape: {r.iterations} iterations, stable {r.stable}, eigenvalue "
+          f"{r.stability_eig:.3e}, vs dynamic relaxation {d:.1e}")
+    assert r.converged and r.stable and r.escapes == 1 and r.iterations < 3000 and d < 1e-6
+
+
+@pytest.mark.slow
 def test_occ_sphere_symmetric_part_would_give_a_false_alarm():
     """Why the check uses the eigenvalues of J, not of its symmetric part.
 
@@ -267,3 +293,81 @@ def test_occ_sphere_symmetric_part_would_give_a_false_alarm():
     print(f"\nOCC sphere, DR state: largest real eigenvalue {ev:.2e} (Arnoldi {lam.real[0]:.2e}), "
           f"symmetric part {es:.2e}")
     assert ev < 1e-9 and lam.real[0] < 0 and es > 1e-6
+
+
+# ---------------------------------------------------------------------------
+# an unstable eigenvalue far from zero, behind very soft stable modes
+# ---------------------------------------------------------------------------
+
+class _Repeller(fr.goals.base.Goal):
+    """Pushes particle ``i`` away from where it starts with force ``k (x - x0)``: a negative stiffness."""
+
+    def __init__(self, i, k):
+        self.i, self.k = int(i), float(k)
+
+    def bind(self, system):
+        self.x0 = system.positions[self.i].copy()
+
+    def accumulate(self, x, force, stiffness):
+        force[self.i] += self.k * (x[self.i] - self.x0)
+        stiffness[self.i] += self.k
+
+    def jacobian(self, x):
+        r = 3 * self.i + np.arange(3)
+        return r, r, np.full(3, self.k)
+
+
+def _repelled_chain(N, k=4.0):
+    x = np.zeros((N, 3))
+    x[:, 0] = np.linspace(0.0, 1.0, N)
+    e = np.column_stack([np.arange(N - 1), np.arange(1, N)])
+    s = fr.ParticleSystem(x)
+    s.add(fr.LengthGoal(e, 0.0, 1.0), fr.AnchorGoal([0, N - 1]), _Repeller(N // 2, k))
+    return s, x
+
+
+def test_unstable_eigenvalue_far_from_zero_is_found():
+    """A straight force density chain between two anchors (an equilibrium) whose
+    middle node is repelled from its place with k = 4 (twice the chain's pull).
+
+    The middle node's motion is unstable with lambda = +0.4648 (triple; dense
+    eig on the 101 node chain: 0.46481624), while the chain has many soft
+    stable modes, the softest -(pi / N)^2 / 2-ish (-2.2e-4 at N = 301). Shift
+    and invert at zero then converges to the soft modes only and the +0.46
+    stays hidden behind them; the second run at sigma = PROBE_SIGMA finds it.
+    The chain is straight, which also checks that the rotation about the
+    anchor axis (which moves nothing) is not used as a gauge row: it made the
+    bordered system singular and the check silently returned nothing.
+    """
+    s, x = _repelled_chain(101)
+    for g in s.goals:
+        g.bind(s)
+    n = s.n
+    fixed = np.zeros(n, bool)
+    fixed[[0, n - 1]] = True
+    solver = nw.NewtonSolver(s.goals, n, x, fixed, [], None, [])
+    rows, cols, vals, _ = solver.jacobian(x, np.zeros(0))
+    J = np.zeros((3 * n, 3 * n))
+    np.add.at(J, (rows, cols), vals)
+    _, S = _evaluate(s.goals, x, n)
+    keep = np.repeat(~fixed, 3)
+    ev = np.linalg.eigvals((J / np.repeat(S, 3)[:, None])[np.ix_(keep, keep)]).real
+    assert abs(ev.max() - 0.46481624) < 1e-7 and np.sum((ev > -0.3) & (ev < 0)) > 40
+
+    s, x = _repelled_chain(301)
+    for g in s.goals:
+        g.bind(s)
+    n = s.n
+    fixed = np.zeros(n, bool)
+    fixed[[0, n - 1]] = True
+    solver = nw.NewtonSolver(s.goals, n, x, fixed, [], None, [])
+    _, S = _evaluate(s.goals, x, n)
+    near, _ = solver.stability(x, None, np.zeros(0), None, S, nev=None)
+    far, _ = solver.stability(x, None, np.zeros(0), None, S, nev=None, sigma=nw.PROBE_SIGMA)
+    s, _ = _repelled_chain(301)
+    r = fr.relax(s, tol=1e-10, stability=True, max_escapes=0, method="auto")
+    print(f"\nrepelled chain, 301 nodes: shift 0 finds rightmost {near.real.max():.3e}, shift "
+          f"{nw.PROBE_SIGMA} finds {far.real.max():.6f}; relax: stable {r.stable}, eigenvalue {r.stability_eig:.6f}")
+    assert near.real.max() < 0  # the near zero run alone misses it
+    assert abs(far.real.max() - 0.46481624) < 1e-6
+    assert r.converged and r.stable is False and abs(r.stability_eig - 0.46481624) < 1e-6

@@ -933,3 +933,89 @@ test. Changes, measured per test:
   with `OPENBLAS_NUM_THREADS=8` (the thread count can only be set before
   numpy loads OpenBLAS), so it cannot segfault on this machine's system
   numpy with 24 threads. Same values (5.88e-16, 7.82e-06), 7 s.
+
+### Faster escape evaluated; far unstable eigenvalues (2026-11-29)
+
+Escape from an unstable state (piece 3). Measured with the unstable
+spring balloon (p = 1.05), the catenoid on its unstable branch (H/R 0.62,
+pure Newton start) and the OCC sphere gas bubble; times under a load
+average of about 11 from other agents' jobs, so absolute values are high:
+
+| escape | balloon | catenoid | OCC sphere |
+|---|---|---|---|
+| push + DR (default, unchanged) | 92 its, 0.06 s | 671 its, 1.0 s | 11 721 its, 27 s |
+| push + implicit Euler flow | 24 steps, 0.12 s | 29 steps, 1.7 s | not converged after 200 steps, 47 s |
+| DR from the starting shape | runs away (falls back) | pinches off, 20 000 its, 19 s | 2056 its, 6.9 s |
+
+- A damped or line searched Newton cannot leave an unstable equilibrium:
+  its acceptance test asks for a lower residual, and the residual must rise
+  on the way out. So the Newton variant tried was a linearly implicit Euler
+  flow of `M dx/dt = R` (one Newton system per step, step kept when the
+  residual it lands on matches the linear prediction `M dx / tau` to 1/2,
+  tau x2 or x4 on success, /4 on failure). First version returned to the
+  unstable state every time: backward Euler with `lambda tau > 2` contracts
+  an unstable mode (factor `1 / (1 - lambda tau)`). With `tau <= 0.5 /
+  lambda_u` until the residual had passed its peak and fallen 10x it did
+  escape, correctly (balloon 1e-14, catenoid 5.9e-10 from DR's state), but
+  each step costs a coloured finite difference membrane Jacobian plus an LU
+  (0.24 s on the 869 point OCC sphere against about 2 ms per DR iteration):
+  65 steps (15 s) to get over the hill there, then it crept along the very
+  soft stable mode (-7.8e-7) at residual 1.5e-5. Not adopted, code removed.
+- DR from the start instead of from the pushed state: a 4x win on the OCC
+  sphere (same state as DR alone, 2.2e-16), but the starting shape is no
+  better than the unstable state in general: from the balloon's start DR
+  blows it up, from the catenoid's it pinches off (a whole wasted run to
+  `max_iter`). Tried to tell the cases apart by the unstable modes'
+  tangential share (motion in the area weighted vertex normal tangent
+  planes of mesh controlled membranes): OCC 0.26, catenoid 0.11. Too close
+  to rest a default on (the earlier "98 % tangential" note was a different
+  measure, unscaled `J`), and the catenoid is a mesh controlled membrane
+  too. So it is opt-in: `relax(escape="restart")` tries DR from the start
+  once, then falls back to the push with what is left (`escape="push"`
+  is the default). Tests: balloon restart runs away and falls back (fast),
+  OCC sphere restart 2056 iterations (slow).
+
+Instability far from zero (piece 4).
+
+- Yes, it could be missed, two ways. (a) The check kept only the 6 Ritz
+  values largest in magnitude, i.e. nearest zero. With the shift just left
+  of zero an unstable real eigenvalue is alone on the positive side of the
+  transformed spectrum and Arnoldi often has converged it, but it was thrown
+  away. (b) Behind very soft stable modes the transformed spectrum spans
+  1 / |softest| and a far unstable eigenvalue does not converge in 40 steps
+  at all. Constructed case (`test_unstable_eigenvalue_far_from_zero_is_found`):
+  a straight force density chain between two anchors whose middle node is
+  repelled from its place (a test goal with force `k (x - x0)`, k = 4):
+  eigenvalue +0.46481624 (triple; dense eig on 101 nodes), 72 stable ones
+  between -0.3 and 0. At 101 nodes (softest -2.0e-3) the zero shift run had
+  converged it but reported stable; at 301, 1001, 2001 nodes (softest
+  -2.2e-4, -2.0e-5, -4.9e-6) it never converged.
+- Fix: the check keeps every converged Ritz pair (`nev=None`; Ritz values
+  below 1e-10 of the largest are dropped, they are roundoff in an invariant
+  subspace and mapped to "eigenvalues" of 1e16 on the balloon), and when
+  that finds nothing unstable, a second run at `PROBE_SIGMA = 1.0` (right of
+  zero; with Gershgorin masses the spectrum lies within about 2 of zero).
+  There `theta = 1 / (lambda - 1)` puts every eigenvalue with positive real
+  part at the edge of the transformed spectrum, away from the stable
+  cluster: +0.4648 found at all sizes (to 1e-6). The Jacobian is computed
+  once and shared by both runs (`jac=` on `factor` and `stability`).
+  Cost of the second run: Scherk 65x65 0.37 s (first run 0.38 s), 2562
+  vertex bubble 0.45 s, pillow 41x41 0.09 s, chain 7 ms. Still not covered:
+  a complex pair with a small positive real part and a large imaginary part
+  (both transforms put it in the interior); `J` is nearly symmetric here
+  (the membrane control's asymmetry is 1 to 3 %), so eigenvalues are close
+  to real.
+- Found on the way: an exactly straight chain between two anchors made the
+  stability check silently return nothing. The "rigid rotation the supports
+  allow" about the anchor axis moves no particle (all lie on the axis), so
+  its gauge row was zero and the bordered system singular. Vanishing rigid
+  modes are now dropped (`_allowed_rigid_modes`). A nearly straight chain
+  had worked only because the row was 1e-12 instead of 0.
+- Suite: 92 fast tests, 38 s under that load (33 s before the probe at a
+  lower load), `=dr` 44 s; slow set 9 tests passed; FreeCAD and Blender
+  host scripts pass.
+- Open: the escape itself is still a full DR run when the stable state has
+  a very soft mode (27 s on the OCC sphere); `escape="restart"` helps there
+  when the user knows the start is good. Newton creeping from flat starts
+  (CST sheet, flat film projected onto a large volume) is a separate,
+  measured weakness (see the test timing section).

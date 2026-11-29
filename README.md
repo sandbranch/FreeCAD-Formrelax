@@ -298,22 +298,29 @@ fixes, can end up placed differently by a small rigid motion).
 Where several equilibria exist, Newton converges to whichever is near,
 stable or not, while dynamic relaxation follows the (fictitious) motion
 and so only stops at stable ones. So after Newton converges, `relax`
-checks stability: it computes the eigenvalues of the force Jacobian
-(mass scaled, on the motions the supports and constraints allow) nearest
-zero, and if one has a positive real part it pushes the state along those
-unstable modes and lets dynamic relaxation carry on to a stable
-equilibrium. `Result.stable`, `Result.stability_eig` (the largest real
-part found: a growth rate per step, negative when stable) and
+checks stability: it computes eigenvalues of the force Jacobian (mass
+scaled, on the motions the supports and constraints allow) twice, once
+nearest zero (the softest modes, where a limit point or bifurcation puts
+the unstable ones) and once shifted to the right, which finds an
+unstable eigenvalue far from zero that very soft stable modes would
+otherwise hide. If one has a positive real part it pushes the state
+along those unstable modes and lets dynamic relaxation carry on to a
+stable equilibrium. `Result.stable`, `Result.stability_eig` (the largest
+real part found: a growth rate per step, negative when stable) and
 `Result.escapes` report it. `stability=True` checks after dynamic
 relaxation too, `False` skips the check. Measured: a spring balloon
 started beyond its unstable branch, the catenoid between rings at
 H/R = 0.62 started on its unstable (thin necked) branch, and a gas bubble
 on FreeCAD's uneven OCC sphere mesh, where Newton found a tangentially
 unstable vertex arrangement, all end where dynamic relaxation ends. The
-check costs about one Newton step (0.1 to 0.5 s on 1000 to 2500
+check costs about two Newton steps (0.15 to 0.9 s on 1000 to 4000
 vertices); leaving an unstable state costs a dynamic relaxation run
-(25 s for the OCC sphere bubble, whose stable state has a very soft
-mode). scipy is optional: `pip install formrelax[fast]` adds it.
+(27 s for the OCC sphere bubble, whose stable state has a very soft
+mode). `escape="restart"` instead runs dynamic relaxation from the
+starting shape (falling back to the push if that fails): 6.9 s on the
+OCC sphere, but a wasted run where the start leads nowhere (a catenoid
+started on its unstable branch pinches off), so it is opt-in.
+scipy is optional: `pip install formrelax[fast]` adds it.
 `python3 bench/run.py [-m auto|dr|newton] [case]` times the benchmark
 problems.
 
