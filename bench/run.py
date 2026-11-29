@@ -34,6 +34,7 @@ def main():
     ap.add_argument("-m", "--method", default=None)
     ap.add_argument("--max-iter", type=int, default=300_000)
     ap.add_argument("--profile", action="store_true")
+    ap.add_argument("--save", metavar="DIR", help="write each case's final positions to DIR/<case>.npy")
     args = ap.parse_args()
     names = args.cases or list(CASES)
     kw = {} if args.method is None else {"method": args.method}
@@ -48,6 +49,9 @@ def main():
             pstats.Stats(pr).sort_stats("cumulative").print_stats(25)
             continue
         system, r, dt = run(name, args.max_iter, **kw)
+        if args.save:
+            os.makedirs(args.save, exist_ok=True)
+            np.save(os.path.join(args.save, name + ".npy"), r.positions)
         extra = getattr(r, "newton_steps", None)
         extra = "" if extra is None else f" newton {extra:>3}"
         print(f"{name:18s} n={system.n:5d} conv={r.converged!s:5} it={r.iterations:7d}{extra} "

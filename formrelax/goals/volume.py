@@ -75,6 +75,8 @@ class VolumeGoal(Goal):
     ``p`` (the solver passes it in each step).
     """
 
+    variational = True  #: forces are minus the gradient of energy()
+
     def __init__(self, faces, mode="gas", volume=None, pressure=1.0, gamma=1.0, ambient=0.0,
                  origin=(0.0, 0.0, 0.0)):
         if mode not in MODES:

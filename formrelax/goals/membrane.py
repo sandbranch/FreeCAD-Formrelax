@@ -99,6 +99,8 @@ class MembraneGoal(Goal):
         self.faces = np.asarray(faces, dtype=np.intp).reshape(-1, 3)
         self.tension = _broadcast(tension, len(self.faces))
         self.tangential = None if tangential is None else float(tangential)
+        # The plain area gradient is variational; the projected force with mesh control is not.
+        self.variational = self.tangential is None
         self._edges = None
         self._edge_q = None
 

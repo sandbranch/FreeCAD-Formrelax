@@ -68,8 +68,12 @@ the fictitious masses as ``M``: small ``tau`` is a short step along the
 overdamped fictitious motion (so it heads for the same stable equilibrium
 dynamic relaxation finds), and ``tau`` grows as the residual falls, which
 turns the step into Newton's. Each step must lower the mass weighted
-residual norm (short backtracking, then a smaller ``tau``); after a run of
-failures dynamic relaxation finishes the job. Constraints, sliding
+residual norm, or, when every goal is variational (its force is minus the
+gradient of its energy) and the system is held, the total energy (short
+backtracking, then a smaller ``tau``); after a run of failures dynamic
+relaxation finishes the job. A held volume far from its target is first
+reached by a smooth bulge (the volume gradient smoothed by a graph
+Laplacian), not a plateau. Constraints, sliding
 supports, held volumes and free floating bodies enter as in the steps
 above (see :mod:`formrelax.newton`). The stopping test is unchanged.
 
@@ -334,6 +338,78 @@ def relax(
             lam = np.linalg.solve(A @ A.T, -c)
             xc += (A.T @ lam).reshape(n, 3)
 
+    def smooth_correct(xc):
+        """Start far from a held constraint: move onto it smoothly, not along its raw gradient.
+
+        A flat disk projected onto a hemisphere's volume along the volume gradient
+        (area weighted vertex normals, all vertical) rises as a plateau with a
+        vertical wall at the held rim. Here the gradient is first smoothed by
+        ``(L + mu I)^-1`` (``L`` the graph Laplacian of the goals' stencils, held
+        particles as zero boundary values), which turns the same lift into a
+        smooth bulge (a paraboloid on a disk); :func:`correct` then finishes
+        exactly. Skipped when the plain projection would move nothing by more
+        than 1e-3 of the model's extent.
+        """
+        c, A = gather(xc)
+        lam = np.linalg.solve(A @ A.T, -c)
+        plain = (A.T @ lam).reshape(n, 3)
+        span = float(np.ptp(xc, axis=0).max()) or 1.0
+        if not np.sqrt((plain * plain).sum(axis=1)).max() > 1e-3 * span:
+            return
+        pairs = []
+        for g in goals:
+            st = g.stencil()
+            if st is None:
+                continue
+            st = np.asarray(st, dtype=np.intp)
+            if st.ndim != 2 or st.shape[1] < 2:
+                continue
+            for a_ in range(st.shape[1]):
+                for b_ in range(st.shape[1]):
+                    if a_ != b_:
+                        pairs.append(st[:, [a_, b_]])
+        if not pairs:
+            return
+        pr = np.unique(np.concatenate(pairs), axis=0)
+        deg = np.bincount(pr[:, 0], minlength=n).astype(float)
+        diag = deg + 1e-2  # mu: keeps a free floating body's Laplacian regular
+        move = ~fixed
+
+        def K(v):  # (L + mu I) v on the movable particles, zero on held ones
+            out = diag[:, None] * v
+            np.subtract.at(out, pr[:, 0], v[pr[:, 1]])
+            out[~move] = 0.0
+            return out
+
+        def solve(b):  # Jacobi preconditioned conjugate gradients, (n, 3)
+            b = b.copy()
+            b[~move] = 0.0
+            z = np.zeros_like(b)
+            r = b.copy()
+            y = r / diag[:, None]
+            p_ = y.copy()
+            ry = (r * y).sum()
+            bn = np.sqrt((b * b).sum())
+            for _ in range(5000):
+                if np.sqrt((r * r).sum()) <= 1e-10 * bn:
+                    break
+                q = K(p_)
+                al = ry / (p_ * q).sum()
+                z += al * p_
+                r -= al * q
+                y = r / diag[:, None]
+                ry, ry_old = (r * y).sum(), ry
+                p_ = y + (ry / ry_old) * p_
+            return z
+
+        for _ in range(8):
+            c, A = gather(xc)
+            if np.abs(c).max() < 1e-13:
+                break
+            Z = np.array([constrain_local(solve(a.reshape(n, 3))).reshape(-1) for a in A])
+            lam = np.linalg.solve(A @ Z.T, -c)
+            xc += (Z.T @ lam).reshape(n, 3)
+
     # A system nothing holds (no fixed, sliding or anchoring goal) is relaxed
     # in its own rest frame: a net force or torque before equilibrium (the
     # projected membrane force is not an energy gradient) would otherwise set
@@ -434,6 +510,7 @@ def relax(
         return R, m
 
     if con_goals:
+        smooth_correct(x)
         correct(x)
 
     resets = 0
@@ -485,6 +562,23 @@ def relax(
         nonlocal x, R, m, residual, converged, it, newton_steps
         tau = float(tau0)
         fails = 0
+        # When every goal's force is minus the gradient of its energy, a step that
+        # lowers the total energy is accepted too, even if the residual rose.
+        # From a flat, unstressed CST sheet the residual is a poor guide: lifting
+        # the sheet lowers the out of plane residual only at third order, while
+        # the in-plane forces the lift creates before the next step relaxes them
+        # raise it at second order, so residual-only steps crept (Hencky disc,
+        # 217 nodes: 127 iterations, 3.7 s); the energy falls along the lift
+        # (11 steps, 0.35 s). Same for the stiff chain (758 -> 25 steps).
+        # Not for free floating systems (the rigid mode removal takes a
+        # non-gradient part out of the forces) or non-variational goals (the
+        # membrane with mesh control).
+        variational = not use_rigid and all(getattr(g, "variational", False) for g in goals)
+
+        def energy(xc):
+            return sum(g.energy(xc) for g in goals)
+
+        E0 = energy(x) if variational else 0.0
         while not converged and it < max_iter:
             it += 1
             A = state["A"] if con_goals else None
@@ -511,12 +605,17 @@ def relax(
                             Rt, mt = evaluate(xt)
                         phi = merit(Rt, w)
                         ok = bool(np.all(np.isfinite(Rt))) and phi < phi0
+                        if variational and not ok and np.all(np.isfinite(Rt)):
+                            Et = energy(xt)
+                            ok = Et < E0
                     except (np.linalg.LinAlgError, FloatingPointError):
                         ok = False
                     if ok:
                         break
             if ok:
                 x, R, m = xt, Rt, mt
+                if variational:
+                    E0 = energy(x)
                 newton_steps += 1
                 fails = 0
                 # Switched evolution relaxation, but at least 4x per accepted step.

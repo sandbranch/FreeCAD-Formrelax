@@ -178,3 +178,73 @@ def test_block_masses_reach_the_same_equilibrium_faster():
     print(f"\nstiff net 15x15: scalar masses {out['scalar'].iterations}, block {out['block'].iterations} iterations")
     assert out["block"].iterations * 3 < out["scalar"].iterations
     assert np.abs(out["block"].positions - out["scalar"].positions).max() < 1e-9
+
+
+# ---------------------------------------------------------------------------
+# flat starts: energy acceptance and the smooth volume start
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("make", [
+    lambda x, f, e: fr.LengthGoal(e, rest_lengths=1.0, stiffness=2.0, tension_only=True),
+    lambda x, f, e: fr.CableGoal(e, tension=np.linspace(0.5, 2, len(e))),
+    lambda x, f, e: fr.AnchorGoal([0, 3], x[[0, 3]] + 0.1, strength=[2.0, 5.0]),
+    lambda x, f, e: fr.SlidingAnchorGoal([1, 2], "plane", (0, 0, 1), strength=3.0),
+    lambda x, f, e: fr.LoadGoal([1, 4], (0.3, -0.2, 0.5)),
+    lambda x, f, e: fr.GravityGoal((0.1, 0.0, -2.0)),
+    lambda x, f, e: fr.CSTMembraneGoal(f, 1.0, 0.3, 1.0, prestress=0.1, reference=0.9 * x),
+    lambda x, f, e: fr.PressureGoal(f, 0.7),
+    lambda x, f, e: fr.VolumeGoal(f, "gas", volume=5.0, pressure=1.5, gamma=1.4, ambient=0.2),
+    lambda x, f, e: fr.MembraneGoal(f, 1.3, tangential=None),
+])
+def test_variational_goals_force_is_minus_energy_gradient(make):
+    """Newton steps accept a lower energy only when every goal says ``variational``: check the claim."""
+    x, f = _sphere()
+    e = fr.mesh.edges_from_faces(f)
+    goal = make(x, f, e)
+    goal.bind(fr.ParticleSystem(x))
+    assert goal.variational
+    force = np.zeros_like(x)
+    goal.accumulate(x, force, np.zeros(len(x)))
+    h = 1e-6
+    num = np.zeros_like(x)
+    for k in range(x.size):
+        xp, xm = x.copy(), x.copy()
+        xp.reshape(-1)[k] += h
+        xm.reshape(-1)[k] -= h
+        num.reshape(-1)[k] = -(goal.energy(xp) - goal.energy(xm)) / (2 * h)
+    assert np.abs(force - num).max() < 1e-6 * max(1.0, np.abs(force).max())
+
+
+def test_projected_membrane_is_not_variational():
+    _, f = _sphere()
+    assert not fr.MembraneGoal(f, 1.0).variational
+
+
+def _flat_cst_disc(rings=6, p=1e-4):
+    """Hencky's disc from the flat, unstressed sheet (no out of plane stiffness at the start)."""
+    pts = [[0.0, 0.0]]
+    for k in range(1, rings + 1):
+        th = 2 * np.pi * np.arange(6 * k) / (6 * k) + 0.3 * k
+        pts += list(np.column_stack([k / rings * np.cos(th), k / rings * np.sin(th)]))
+    P = np.array(pts)
+    from scipy.spatial import Delaunay
+    f = Delaunay(P).simplices
+    u, v = P[f[:, 1]] - P[f[:, 0]], P[f[:, 2]] - P[f[:, 0]]
+    cr = u[:, 0] * v[:, 1] - u[:, 1] * v[:, 0]
+    f[cr < 0] = f[cr < 0][:, [0, 2, 1]]
+    x = np.column_stack([P, np.zeros(len(P))])
+    A0 = 0.5 * np.abs(cr)
+    load = sum(np.bincount(f[:, k], weights=p * A0 / 3, minlength=len(x)) for k in range(3))
+    s = fr.ParticleSystem(x)
+    s.add(fr.CSTMembraneGoal(f, 1.0, 0.3, 1.0), fr.AnchorGoal(np.arange(len(x) - 6 * rings, len(x))),
+          fr.LoadGoal(np.arange(len(x)), np.column_stack([0 * load, 0 * load, load])))
+    return s
+
+
+def test_flat_unstressed_sheet_takes_few_newton_steps():
+    """Residual-only acceptance crept here (6 rings: 99 iterations, 56 Newton steps); energy acceptance: 9."""
+    nt = fr.relax(_flat_cst_disc(), tol=1e-14, method="newton")
+    print(f"\nflat CST disc: {nt.iterations} iterations ({nt.newton_steps} Newton steps)")
+    assert nt.converged and nt.iterations < 25 and nt.newton_steps == nt.iterations
+    dr = fr.relax(_flat_cst_disc(), tol=1e-14, max_iter=100_000, method="dr")
+    assert dr.converged and np.abs(dr.positions - nt.positions).max() < 1e-9

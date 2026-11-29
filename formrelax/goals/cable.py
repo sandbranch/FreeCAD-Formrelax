@@ -26,6 +26,8 @@ class CableGoal(Goal):
     :class:`LengthGoal` does.
     """
 
+    variational = True  #: forces are minus the gradient of energy()
+
     def __init__(self, edges, tension=1.0):
         self.edges = np.asarray(edges, dtype=np.intp).reshape(-1, 2)
         self.tension = _broadcast(tension, len(self.edges))

@@ -288,7 +288,7 @@ for small problems (up to 1000 unknowns, dense numpy solves), it takes
 implicit Newton steps (pseudo-transient continuation, see
 `formrelax/newton.py`): a few steps instead of hundreds or thousands of
 dynamic relaxation iterations, and far fewer for stiff problems (a
-100-link chain at EA = 1e5 x weight: 1.8 s instead of 19 s). Otherwise
+100-link chain at EA = 1e5 x weight: 0.05 s instead of 20 s). Otherwise
 it uses dynamic relaxation. `method="dr"` and `method="newton"` force
 one or the other. Both stop on the same test (largest residual force
 below `tol`), so both return equilibria of the goals, and where the
@@ -321,8 +321,63 @@ starting shape (falling back to the push if that fails): 6.9 s on the
 OCC sphere, but a wasted run where the start leads nowhere (a catenoid
 started on its unstable branch pinches off), so it is opt-in.
 scipy is optional: `pip install formrelax[fast]` adds it.
+
+Flat starts. A flat sheet with no stress has no stiffness across its
+plane, and lifting it lowers the out of plane residual only at third
+order, while the in-plane forces the lift creates raise the residual at
+second order until the next step relaxes them. Newton steps that had to
+lower the residual crept there (a CST disc under load from flat: 127
+iterations, 3.7 s). When every goal is variational (its force is minus
+the gradient of its energy: springs, cables, anchors, loads, gravity,
+CST, pressure, gas and held volumes, and `MembraneGoal(...,
+tangential=None)`) and the system is held, a step is also accepted when
+it lowers the total energy, which falls all along the lift: 11 steps,
+0.35 s, and the stiff 100-link chain went from 758 to 25 steps. The
+default `MembraneGoal` (with mesh control) is not variational, so this
+does not apply to it. A held volume far from its target (a flat film
+that must hold a hemisphere) is first reached by a smooth bulge, the
+volume gradient smoothed by a graph Laplacian, instead of a plateau
+with a vertical wall at the rim: 904 iterations (10 s) became 5 steps
+(1.2 s). Both change only the path, not the stopping test: every bench
+result is the same to the tolerance.
+
 `python3 bench/run.py [-m auto|dr|newton] [case]` times the benchmark
-problems.
+problems; `python3 bench/table.py --readme` regenerates this table
+(iterations, with Newton steps in brackets where they differ, and wall
+time including the stability check; "auto, no scipy" is what FreeCAD's
+flatpak and Blender's snap get: dense Newton steps up to 1000 unknowns,
+dynamic relaxation above; the last column is the largest difference of
+any result from auto's):
+
+<!-- bench-table:start -->
+| case | nodes | dr | newton | auto | auto, no scipy | max difference |
+|---|---|---|---|---|---|---|
+| chain50_1e4 | 51 | 31472, 2.15 s | 20, 0.03 s | 20, 0.03 s | 20, 0.02 s | 1e-08 |
+| chain100_1e5 | 101 | 231978, 18.56 s | 25, 0.05 s | 25, 0.05 s | 25, 0.11 s | 3e-08 |
+| net21_1e4 | 441 | 997, 0.19 s | 3, 0.05 s | 3, 0.05 s | 997, 0.17 s | 3e-13 |
+| meshpart_bubble | 356 | 2449, 4.80 s | 18, 1.43 s | 18, 1.31 s | 2449, 4.69 s | 4e-09 |
+| cube_bubble642 | 642 | 266, 0.74 s | 5, 0.66 s | 5, 0.66 s | 266, 0.75 s | 8e-11 |
+| cube_bubble2562 | 2562 | 426, 3.03 s | 5, 3.74 s | 5, 3.76 s | 426, 3.18 s | 4e-10 |
+| gas_bubble642 | 642 | 452, 0.80 s | 5, 0.59 s | 5, 0.63 s | 452, 0.81 s | 6e-10 |
+| scherk33 | 1089 | 501, 0.72 s | 5, 0.55 s | 5, 0.55 s | 501, 0.73 s | 4e-10 |
+| scherk65 | 4225 | 931, 3.55 s | 6, 2.16 s | 6, 2.14 s | 931, 3.65 s | 8e-10 |
+| pillow41 | 1681 | 716, 1.57 s | 5, 0.97 s | 5, 1.03 s | 716, 1.76 s | 1e-09 |
+| cst_pillow21 | 441 | 3043, 3.84 s | 8, 0.63 s | 8, 0.62 s | 3043, 3.63 s | 6e-10 |
+| cap_flat12 | 469 | 377, 0.81 s | 5, 0.37 s | 5, 0.37 s | 377, 0.83 s | 2e-10 |
+| cap_flat24 | 1801 | 692, 3.47 s | 5, 1.07 s | 5, 1.00 s | 692, 3.36 s | 7e-10 |
+| cap_flat24_h05 | 1801 | 553, 2.80 s | 5, 1.08 s | 5, 1.07 s | 553, 2.89 s | 6e-10 |
+| cap_flat24_rings | 1801 | 656, 3.26 s | 5, 0.86 s | 5, 0.80 s | 656, 3.16 s | 5e-10 |
+| hencky_flat8 | 217 | 9042, 4.66 s | 11, 0.36 s | 11, 0.41 s | 11, 0.50 s | 2e-11 |
+| hencky_flat16 | 817 | 13600, 24.83 s | 12, 1.51 s | 12, 1.51 s | 13600, 22.50 s | 3e-11 |
+| cst_sheet_flat21 | 441 | 4971, 5.86 s | 10, 0.77 s | 10, 0.83 s | 4971, 6.14 s | 1e-09 |
+<!-- bench-table:end -->
+
+Measured 2026-11-29 on a 24 thread machine shared with other jobs (load
+average about 10), with `OPENBLAS_NUM_THREADS=4`: this machine's system
+numpy (OpenBLAS, 24 threads by default) spent 117 ms on a 160 x 160
+`numpy.linalg.solve` under that load instead of 0.2 ms, which made the
+dense "no scipy" column look 10 to 100 times slower than it is. FreeCAD's
+and Blender's own numpy do not show this (0.6 and 0.4 ms).
 
 ## Concepts
 

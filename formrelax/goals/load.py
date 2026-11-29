@@ -18,6 +18,8 @@ class LoadGoal(Goal):
         One vector for all particles, or one per particle.
     """
 
+    variational = True  #: forces are minus the gradient of energy()
+
     turns_with_body = False
 
     def __init__(self, indices, forces):
@@ -58,6 +60,8 @@ class GravityGoal(Goal):
     g : array_like, shape (3,)
         Gravitational acceleration. Default (0, 0, -9.81).
     """
+
+    variational = True  #: forces are minus the gradient of energy()
 
     turns_with_body = False
 

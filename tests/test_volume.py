@@ -21,12 +21,15 @@ Discrete spheres are inscribed polyhedra, so radii and pressures carry an
 O(h^2) discretisation error; the tests check the size and the rate.
 """
 
+import os
+
 import numpy as np
 import pytest
 from scipy.optimize import brentq
 from scipy.spatial import Delaunay
 
 import formrelax as fr
+from formrelax.newton import have_scipy
 
 SIG = 1.0
 
@@ -248,10 +251,11 @@ def test_constant_volume_bubble_refinement():
 
 def _cap(n, h, mode="constant", a=1.0, flat=False):
     """Film on a ring holding a cap volume. Constant mode starts from a paraboloid of
-    that volume, or (``flat=True``) from the flat disk, which the solver first projects
-    onto the volume: a strongly distorted start, from which Newton steps creep (n = 12:
-    46 iterations, 2.6 s; n = 24: 904 iterations, 10 s, against 5 steps and 0.3 s / 1.1 s
-    from the paraboloid)."""
+    that volume, or (``flat=True``) from the flat disk, which the solver first moves onto
+    the volume. Along the raw volume gradient that made a plateau with a vertical wall at
+    the rim, from which Newton steps crept (h = 1, n = 12: 46 iterations, 2.6 s; n = 24:
+    904 iterations, 10 s); the smoothed start makes a bulge instead (4 and 5 steps, the
+    same as from the paraboloid, same results to 2e-12)."""
     x0, f = disk(n, a)
     bnd = fr.mesh.boundary_vertices(f)
     V = np.pi * h * (3 * a * a + h * h) / 6
@@ -274,10 +278,12 @@ def _cap(n, h, mode="constant", a=1.0, flat=False):
 
 @pytest.mark.parametrize("h", [1.0, 0.5])
 def test_film_on_ring_holding_a_volume_is_a_spherical_cap(h):
-    res = [_cap(6, h, flat=True), _cap(12, h)]  # the coarse one from the flat disk
+    res = [_cap(6, h, flat=True), _cap(12, h, flat=True)]
     for nv, dev, lap, its in res:
         print(f"\ncap h = {h}, {nv} vertices: max distance from the sphere / R {dev:.2e}, "
               f"multiplier vs 2 sigma / R {lap:.1e}, {its} iterations", end="")
+        if have_scipy() and os.environ.get("FORMRELAX_TEST_METHOD", "auto") != "dr":
+            assert its < 10  # from flat: the smooth start (was 46 at n = 12, h = 1)
     assert res[1][1] < (5.5e-3 if h == 1.0 else 2e-3)
     assert 3.5 < res[0][1] / res[1][1] < 4.5
     assert res[1][2] < 4e-3

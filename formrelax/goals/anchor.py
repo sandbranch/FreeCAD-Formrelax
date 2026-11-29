@@ -22,6 +22,8 @@ class AnchorGoal(Goal):
         anchor: a zero-length spring of that stiffness towards the target.
     """
 
+    variational = True  #: forces are minus the gradient of energy()
+
     supports = True  #: holds the system in place (see relax(rigid="auto"))
 
     def __init__(self, indices, targets=None, strength=None):

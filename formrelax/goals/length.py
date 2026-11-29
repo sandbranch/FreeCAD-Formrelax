@@ -29,6 +29,8 @@ class LengthGoal(Goal):
         force. Default False.
     """
 
+    variational = True  #: forces are minus the gradient of energy()
+
     def __init__(self, edges, rest_lengths=None, stiffness=1.0, tension_only=False):
         self.edges = np.asarray(edges, dtype=np.intp).reshape(-1, 2)
         m = len(self.edges)

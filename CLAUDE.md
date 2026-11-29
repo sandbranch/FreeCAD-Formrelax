@@ -1019,3 +1019,105 @@ Instability far from zero (piece 4).
   when the user knows the start is good. Newton creeping from flat starts
   (CST sheet, flat film projected onto a large volume) is a separate,
   measured weakness (see the test timing section).
+
+### CI fix; Newton from flat starts (2026-11-29)
+
+CI for 0b49f4a failed in the FreeCAD job's panel check only: under the
+runner's Xvfb the task panel's parent window is not shown, so
+`QWidget.isVisible()` on the warning label was False although the panel had
+set it visible. The check now uses `isHidden()` (the label's own flag), also
+for the "no warning" case, which had passed trivially. Verified locally with
+the flatpak, pushed as a CI-only commit (b8039fc "CI: panel test checks the
+warning label's own visibility flag"); that run passed all four jobs.
+
+Newton creeping from flat starts: diagnosed, fixed two ways, both adopted.
+New bench cases (`bench/cases.py`): `cap_flat12/24` (flat film on a ring
+holding a hemisphere's volume, the test suite's Delaunay disk, scipy),
+`cap_flat24_h05`, `cap_flat24_rings` (the zipped ring mesh), `hencky_flat8/16`
+(CST disc, clamped, dead load, flat unstressed start), `cst_sheet_flat21`
+(square CST sheet, follower pressure, no prestress, flat).
+
+- Diagnosis, CST sheet (traced every Newton step: tau, accepted fraction,
+  merit). Each step must lower the mass weighted residual norm. At the flat,
+  unstressed state the Jacobian has no out of plane stiffness and no
+  coupling between out of plane and in-plane motion, so a step only lifts.
+  Measured on the 217 node disc: lifting by a lowers the out of plane
+  residual only by O(a^3) (it stays at 5.32e-6 up to a = 3e-3 and falls
+  only near the answer, 0.03), while the in-plane forces the lift creates
+  raise the residual at O(a^2) (in-plane part 2e-7 at a = 1e-3, 2e-5 at
+  1e-2). Along "lift, then relax in-plane" the residual does fall
+  monotonically, but every single linearised step overshoots in-plane
+  first, so steps are rejected or cut to 1/8 and tau cannot grow: 127
+  iterations (70 Newton steps), 3.7 s.
+- Diagnosis, flat film plus held volume: the solver's first projection onto
+  the volume moves along the raw volume gradient (area weighted vertex
+  normals, all vertical at a flat disk): the disk rises as a plateau with a
+  vertical wall of slivers at the held rim. From there Newton wandered (n = 24,
+  904 iterations, 10 s). Mesh dependent: the zipped ring mesh got through in
+  6 steps, the Delaunay one did not.
+- Tried and dropped (env switches during the experiment, removed):
+  - second order correction (one more Newton step from the rejected trial
+    before judging it): hencky8 127 -> 99, 6.2 s (slower per step);
+  - watchdog / non-monotone acceptance (up to 4 or 8 steps allowed to raise
+    the residual up to 10x the best): 130 / 135, no gain; once lifted, the
+    residual stays above its flat value until in-plane is relaxed, so the
+    window ran out;
+  - a graph Laplacian added to the pseudo-transient mass term (smooth steps,
+    zero at the held rim): hencky8 75 iterations at the best weight, and
+    Newton failed outright on the CST sheet with pressure.
+- Adopted 1, energy acceptance: `Goal.variational` (base False; True for
+  LengthGoal, CableGoal, AnchorGoal, SlidingAnchorGoal, LoadGoal,
+  GravityGoal, CSTMembraneGoal, PressureGoal, VolumeGoal, and MembraneGoal
+  with `tangential=None`; the default projected membrane is not). When every
+  goal is variational and the system is held (no rigid mode removal), a
+  Newton trial that does not lower the residual is still accepted if it
+  lowers the total energy (constraint holding volumes are on the manifold
+  after `correct`, so their energy is consistent). Hencky 8: 127 -> 11 steps
+  (3.7 -> 0.35 s), Hencky 16: 232 -> 12 (26 -> 1.6 s), CST sheet: 90 -> 10
+  (6.1 -> 0.8 s), and, unplanned, the stiff chains: chain50 50 -> 20,
+  chain100 758 -> 25 steps (1.59 -> 0.05 s; the open question since round 1
+  is now 0.05 s against 20 s of DR). New test checks every goal that claims
+  `variational` against finite differences of its energy.
+- Adopted 2, smooth start for held constraints (`smooth_correct` in
+  `relax`): when the plain projection would move some particle by more than
+  1e-3 of the extent, the constraint gradients are first smoothed by
+  `(L + 0.01 I)^-1` (graph Laplacian of all goal stencils, held particles as
+  zero boundary values, Jacobi CG in numpy, so no scipy needed), projected
+  with those directions, then `correct` finishes exactly. A flat disk then
+  becomes a bulge (a paraboloid on a disk). cap_flat12 46 -> 5, cap_flat24
+  904 -> 5 (10.3 -> 1.2 s), h = 0.5 6 -> 5; DR also gains a little
+  (cap_flat24 782 -> 692 iterations). Starts already on the constraint (all
+  the bubbles: target = start volume) are untouched.
+- Same results: every bench case with both changes vs before, after rigid
+  placement: 0 to 3e-9 (cap_flat24, its tol 1e-10), most 1e-16. The table in
+  the README compares dr / newton / auto / auto without scipy per case; the
+  largest difference from auto is 1e-8 / 3e-8 for the chains (DR's tol) and
+  1e-9 or less elsewhere.
+- Tests: `test_variational_goals_force_is_minus_energy_gradient` (10 goals),
+  `test_projected_membrane_is_not_variational`,
+  `test_flat_unstressed_sheet_takes_few_newton_steps` (6 ring CST disc:
+  9 Newton steps; with CST's flag off 99 iterations, 56 steps; DR agrees to
+  1e-9); the film-on-a-ring test now starts both levels flat and asserts
+  fewer than 10 iterations (was 46 at n = 12). Fast suite 92 -> 104 tests,
+  33 to 38 s (`=newton` 33 s, `=dr` 41 s, all pass); slow set 9 passed, 69 s
+  (cap refinement 10 s -> 1.6 s, CST disc refinement 4 s -> 0.9 s).
+- Hosts re-checked (memory capped, one at a time): `run_freecad_tests.sh`
+  ALL FREECAD CHECKS PASSED, `run_blender_tests.sh` ALL BLENDER CHECKS
+  PASSED, same numbers as before.
+- `bench/table.py [--readme]`: runs every case with dr, newton, auto and
+  auto as if scipy were missing, writes the README table between the
+  `bench-table` markers. `bench/run.py --save DIR` keeps final positions
+  for comparisons.
+- Found: this machine's system numpy (Debian OpenBLAS, 24 threads) spends
+  117 ms on a 160 x 160 `linalg.solve` when other jobs load the machine
+  (0.2 ms with `OPENBLAS_NUM_THREADS=4`). So the earlier "dense Newton is
+  slow without scipy" numbers (642 bubble 3.7 s, the basis of
+  `AUTO_DENSE_LIMIT = 1000`) were partly oversubscription. FreeCAD's flatpak
+  numpy (0.6 ms; 1000 x 1000 in 7.3 ms) and Blender's (0.4 ms; 65 ms) do not
+  show it. The README table was regenerated with `OPENBLAS_NUM_THREADS=4`.
+- Open: re-measure `AUTO_DENSE_LIMIT` inside FreeCAD and Blender (their numpy
+  solves 1000 x 1000 in 7 to 65 ms, so the dense limit could likely rise and
+  more host problems get Newton steps); the default projected membrane gets
+  no energy acceptance, so a flat soap film with mesh control and no volume
+  could still creep (none in the bench does: the pillow and Scherk cases take
+  5 to 6 steps); free floating systems are excluded from it too.

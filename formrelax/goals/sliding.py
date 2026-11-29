@@ -45,6 +45,8 @@ class SlidingAnchorGoal(Goal):
     ``fixed`` flag overrides it.
     """
 
+    variational = True  #: forces are minus the gradient of energy()
+
     supports = True  #: holds the system in place (see relax(rigid="auto"))
 
     def __init__(self, indices, kind, vectors, origins=None, strength=None):

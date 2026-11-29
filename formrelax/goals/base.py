@@ -74,6 +74,11 @@ class Goal:
     #: that the supports allow as free (see formrelax.newton).
     turns_with_body = True
 
+    #: True when the forces are exactly minus the gradient of :meth:`energy`.
+    #: When every goal of a system is, Newton steps may also be accepted on a
+    #: lower total energy (see :func:`formrelax.relax`).
+    variational = False
+
     #: True for goals that implement :meth:`accumulate_block`.
     block_stiffness = False
 

@@ -96,6 +96,79 @@ def cst_pillow(n=21, p=1e-3):
     return sys_, 1e-12
 
 
+def _disk(n, a=1.0):
+    """Rings of 6k points (k = 1..n) zipped into triangles, normals up (as examples/_common.py)."""
+    rings = [np.array([0])]
+    pts = [[0.0, 0.0]]
+    for k in range(1, n + 1):
+        th = 2 * np.pi * np.arange(6 * k) / (6 * k)
+        rings.append(len(pts) + np.arange(6 * k))
+        pts += list(np.column_stack([k / n * a * np.cos(th), k / n * a * np.sin(th)]))
+    pts = np.array(pts)
+    faces = [[0, rings[1][i], rings[1][(i + 1) % 6]] for i in range(6)]
+    for k in range(2, n + 1):
+        inner, outer = rings[k - 1], rings[k]
+        ti = np.arange(len(inner) + 1) / len(inner)
+        to = np.arange(len(outer) + 1) / len(outer)
+        i = j = 0
+        while i < len(inner) or j < len(outer):
+            if j < len(outer) and (i == len(inner) or to[j + 1] <= ti[i + 1]):
+                faces.append([inner[i % len(inner)], outer[j], outer[(j + 1) % len(outer)]])
+                j += 1
+            else:
+                faces.append([inner[i], outer[j % len(outer)], inner[(i + 1) % len(inner)]])
+                i += 1
+    return np.column_stack([pts, np.zeros(len(pts))]), np.array(faces)
+
+
+def _delaunay_disk(n, a=1.0):
+    """The rings of :func:`_disk` triangulated by scipy's Delaunay (as tests/test_volume.py)."""
+    from scipy.spatial import Delaunay
+    x0, _ = _disk(n, a)
+    f = Delaunay(x0[:, :2]).simplices
+    p = x0[:, :2]
+    u, v = p[f[:, 1]] - p[f[:, 0]], p[f[:, 2]] - p[f[:, 0]]
+    cr = u[:, 0] * v[:, 1] - u[:, 1] * v[:, 0]
+    f[cr < 0] = f[cr < 0][:, [0, 2, 1]]
+    return x0, f
+
+
+def cap_flat(n=24, h=1.0, mesh="delaunay"):
+    """Flat film on a ring of radius 1 holding the volume of a cap of height h (h = 1: a
+    hemisphere). Starts flat: the solver first projects the disk onto that volume.
+    ``mesh="delaunay"`` is the test suite's mesh (scipy), ``"rings"`` the zipped rings."""
+    x0, f = _delaunay_disk(n) if mesh == "delaunay" else _disk(n)
+    V = np.pi * h * (3 + h * h) / 6
+    sys_ = fr.ParticleSystem(x0)
+    sys_.add(fr.MembraneGoal(f, 1.0), fr.VolumeGoal(f, "constant", volume=V),
+             fr.AnchorGoal(fr.mesh.boundary_vertices(f)))
+    return sys_, 1e-10
+
+
+def hencky_flat(n=8, p=1e-4):
+    """CST disc (E t = 1, nu = 0.3), clamped, dead vertical load p, from the flat
+    unstressed sheet (no out of plane stiffness at the start): Hencky's problem."""
+    x0, f = _disk(n)
+    e1 = x0[f[:, 1]] - x0[f[:, 0]]
+    e2 = x0[f[:, 2]] - x0[f[:, 0]]
+    A0 = 0.5 * np.abs(np.cross(e1, e2)[:, 2])
+    load = sum(np.bincount(f[:, k], weights=p * A0 / 3, minlength=len(x0)) for k in range(3))
+    sys_ = fr.ParticleSystem(x0)
+    sys_.add(fr.CSTMembraneGoal(f, 1.0, 0.3, 1.0), fr.AnchorGoal(fr.mesh.boundary_vertices(f)),
+             fr.LoadGoal(np.arange(len(x0)), np.column_stack([0 * load, 0 * load, load])))
+    return sys_, 1e-14
+
+
+def cst_sheet_flat(n=21, p=1e-3):
+    """Square CST sheet, edges held, no prestress, follower pressure, from flat."""
+    pts, _ = fr.grid(n, n)
+    faces = fr.mesh.grid_faces(n, n)
+    sys_ = fr.ParticleSystem(pts)
+    sys_.add(fr.CSTMembraneGoal(faces, young=1.0, poisson=0.3, thickness=1.0),
+             fr.PressureGoal(faces, p), fr.AnchorGoal(fr.mesh.boundary_vertices(faces)))
+    return sys_, 1e-12
+
+
 CASES = {
     "chain50_1e4": lambda: chain(50, 1e4),
     "chain100_1e5": lambda: chain(100, 1e5),
@@ -108,4 +181,12 @@ CASES = {
     "scherk65": lambda: scherk(65),
     "pillow41": lambda: pillow(41),
     "cst_pillow21": lambda: cst_pillow(21),
+    # flat starts
+    "cap_flat12": lambda: cap_flat(12),
+    "cap_flat24": lambda: cap_flat(24),
+    "cap_flat24_h05": lambda: cap_flat(24, 0.5),
+    "cap_flat24_rings": lambda: cap_flat(24, mesh="rings"),
+    "hencky_flat8": lambda: hencky_flat(8),
+    "hencky_flat16": lambda: hencky_flat(16),
+    "cst_sheet_flat21": lambda: cst_sheet_flat(21),
 }

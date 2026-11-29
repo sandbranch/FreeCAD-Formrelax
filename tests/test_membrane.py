@@ -428,7 +428,8 @@ def test_cst_inflated_disc_matches_hencky():
 
 @pytest.mark.slow
 def test_cst_inflated_disc_refinement():
-    # The finer disc takes 4 s: Newton steps creep from the flat, unstressed
-    # sheet (no out of plane stiffness) for about 120 iterations first.
+    # From the flat, unstressed sheet (no out of plane stiffness). Newton steps
+    # accepted on the residual alone crept here (about 120 iterations, 4 s);
+    # accepted on a lower energy too, the finer disc takes 0.9 s.
     errs = _hencky_disc((4, 8))
     assert errs[1] < 3e-3 and errs[0] / errs[1] > 3.0

@@ -48,6 +48,8 @@ class PressureGoal(Goal):
     choice of fictitious mass removes it.
     """
 
+    variational = True  #: forces are minus the gradient of energy()
+
     def __init__(self, faces, pressure=1.0):
         self.faces = np.asarray(faces, dtype=np.intp).reshape(-1, 3)
         self.pressure = _broadcast(pressure, len(self.faces))

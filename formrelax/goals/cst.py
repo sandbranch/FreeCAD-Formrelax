@@ -55,6 +55,8 @@ class CSTMembraneGoal(Goal):
     reported stiffness is the row sum of that over ``j``.
     """
 
+    variational = True  #: forces are minus the gradient of energy()
+
     def __init__(self, faces, young=1.0, poisson=0.3, thickness=1.0, prestress=0.0, reference=None):
         self.faces = np.asarray(faces, dtype=np.intp).reshape(-1, 3)
         k = len(self.faces)
