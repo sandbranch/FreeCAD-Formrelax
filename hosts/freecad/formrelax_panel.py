@@ -4,10 +4,13 @@ Select a mesh (or a Part object), optionally plus point objects to pull
 the nearest vertices to (as in ``FormRelax.FCMacro``), then run
 ``FormRelaxPanel.FCMacro`` (or ``formrelax_panel.show_panel()``). The
 panel has the model, tension and pressure (spin boxes with sliders),
-edge cable tension and volume mode. Relax runs the solver and updates a
-preview mesh object while it iterates, with the iteration count and
-residual below the button. With "Live" ticked, changing a value relaxes
-again (from the last result, so small changes take a few steps). OK
+the springs' rest factor, edge cable tension and volume mode. Relax runs
+the solver and updates a preview mesh object while it iterates, with the
+iteration count and residual below the button, then the result and its
+stability; a warning line appears when the solver had to leave an
+unstable equilibrium, ended at one, or did not converge. With "Live"
+ticked, changing a value relaxes again (from the last result, so small
+changes take a few steps). OK
 keeps the preview as ``<name> relaxed``; Cancel deletes it.
 
 Lives outside the ``formrelax`` package (which never imports FreeCAD).
@@ -78,6 +81,13 @@ class FormRelaxPanel:
         self.tension, self.tension_slider = self._spin_slider(lay, "Tension", 1.0, 0.001, 1000.0, log=True)
         self.pressure, self.pressure_slider = self._spin_slider(lay, "Pressure", 0.0, -100.0, 100.0, log=False,
                                                                 slider_span=1.0)
+        self.rest = QtWidgets.QDoubleSpinBox()
+        self.rest.setRange(0.0, 10.0)
+        self.rest.setDecimals(4)
+        self.rest.setSingleStep(0.01)
+        self.rest.setValue(1.0)
+        self.rest.setToolTip("Springs model only: rest length / starting length (< 1 prestresses)")
+        lay.addRow("Rest factor", self.rest)
         self.cable = QtWidgets.QDoubleSpinBox()
         self.cable.setRange(0.0, 1e6)
         self.cable.setDecimals(4)
@@ -99,13 +109,20 @@ class FormRelaxPanel:
         self.status = QtWidgets.QLabel("not relaxed yet")
         self.status.setWordWrap(True)
         lay.addRow(self.status)
+        # Shown only when the solve left an unstable equilibrium, ended at
+        # one, or did not converge (formrelax.model.describe_result).
+        self.warning = QtWidgets.QLabel("")
+        self.warning.setWordWrap(True)
+        self.warning.setStyleSheet("color: #b85c00; font-weight: bold;")
+        self.warning.setVisible(False)
+        lay.addRow(self.warning)
 
         self.timer = QtCore.QTimer()
         self.timer.setSingleShot(True)
         self.timer.setInterval(300)
         self.timer.timeout.connect(self.relax)
         self.button.clicked.connect(self.relax)
-        for w in (self.tension, self.pressure, self.cable, self.gas):
+        for w in (self.tension, self.pressure, self.rest, self.cable, self.gas):
             w.valueChanged.connect(self._changed)
         for w in (self.model, self.volume):
             w.currentIndexChanged.connect(self._changed)
@@ -160,7 +177,7 @@ class FormRelaxPanel:
 
     def settings(self):
         """The build_system keyword arguments for the current widget values."""
-        kw = dict(model=self.model.currentText(), stiffness=self.tension.value(),
+        kw = dict(model=self.model.currentText(), stiffness=self.tension.value(), rest_factor=self.rest.value(),
                   anchors=self.anchors, anchor_points=self.anchor_points)
         if self.pressure.value():
             kw["pressure"] = self.pressure.value()
@@ -217,14 +234,13 @@ class FormRelaxPanel:
                 x, result, info = relax_arrays(pts, self.faces, tol=1e-9, max_iter=100_000, callback=callback, **kw)
             except (ValueError, FloatingPointError) as exc:
                 self.status.setText(f"error: {exc}")
+                self.warning.setVisible(False)
                 return None
             self.result, self.info = result, info
-            msg = (f"{info['model']}: {'converged' if result.converged else 'NOT converged'}, "
-                   f"{result.iterations} iterations ({result.newton_steps} Newton), residual {result.residual:.2e}")
-            if info.get("volume_goal") is not None:
-                msg += f", pressure {info['volume_goal'].pressure:.5g}"
+            self.warning.setText("\n".join("Warning: " + t for t in info["warnings"]))
+            self.warning.setVisible(bool(info["warnings"]))
             self.last = x if result.converged else None
-            self._show(x, info["faces"], msg)
+            self._show(x, info["faces"], info["message"])
             return result
         finally:
             self._busy = False

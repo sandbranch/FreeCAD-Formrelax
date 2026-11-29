@@ -14,6 +14,10 @@
 # membrane edge between two anchors then becomes an arc of radius
 # CABLE_TENSION / STIFFNESS.
 #
+# The report line ends with the result's stability. A warning follows when
+# Newton steps first ended at an unstable equilibrium (the solver then left
+# it for a stable one) or when the final state is still unstable.
+#
 # Copy this macro into your FreeCAD macro folder or run it in place; it
 # finds formrelax_freecad.py through FORMRELAX_DIR below, or next to itself.
 
@@ -37,6 +41,7 @@ AMBIENT = 0.0              # gas: outside pressure
 CABLE_TENSION = None       # open meshes: constant tension edge cables on the free edges, e.g. 2.0
 CABLE_STIFFNESS = None     # or elastic tension only edge cables (stiffness per edge segment)
 CABLE_REST_FACTOR = 1.0    # elastic cables: rest length / starting length (< 1 prestresses)
+MAX_ESCAPES = 3            # unstable equilibria to leave before reporting one (0: only report it)
 
 import FreeCAD
 import FreeCADGui
@@ -72,14 +77,9 @@ else:
         cable_tension=CABLE_TENSION,
         cable_stiffness=CABLE_STIFFNESS,
         cable_rest_factor=CABLE_REST_FACTOR,
+        max_escapes=MAX_ESCAPES,
     )
     info = result.info
-    msg = "converged" if result.converged else "NOT converged"
-    extra = ""
-    if info["volume_goal"] is not None:
-        g = info["volume_goal"]
-        extra = f", volume {g.volume(result.positions):.6g}, net pressure {g.pressure:.6g}"
-    FreeCAD.Console.PrintMessage(
-        f"FormRelax: {new.Label} ({info['model']}): {msg} after {result.iterations} iterations, "
-        f"residual {result.residual:.2e}{extra}\n"
-    )
+    FreeCAD.Console.PrintMessage(f"FormRelax: {new.Label} ({info['message']})\n")
+    for w in info["warnings"]:
+        FreeCAD.Console.PrintWarning(f"FormRelax: {new.Label}: {w}\n")

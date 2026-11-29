@@ -147,6 +147,43 @@ try:
     print(f"film with edge cables T = 2: max distance from the arc of radius 2: {dev:.2e}")
     assert dev < 5e-4
 
+    # 6. Stability in the operator report: a spring icosahedron under pressure
+    #    1.05 (limit 1.088), started just outside its unstable state. Newton
+    #    lands there; the default leaves it for the stable state and warns,
+    #    max escapes 0 keeps it and reports it unstable.
+    v, f = fr.mesh.icosphere(0)
+    e = fr.mesh.edges_from_faces(f)
+    L0 = np.linalg.norm(v[e[:, 1]] - v[e[:, 0]], axis=1).mean()
+    c = 1.05 * 1.25 * (3.0 + 5.0**0.5)
+    disc = np.sqrt(900.0 - 120.0 * c * L0)
+    a_s, a_u = (30.0 - disc) / (2 * c), (30.0 + disc) / (2 * c)
+    scale = 1.02 * a_u / L0
+    for esc in (3, 0):
+        clear()
+        me = bpy.data.meshes.new("Balloon")
+        me.from_pydata((v * scale).tolist(), [], f.tolist())
+        me.update()
+        ball = bpy.data.objects.new("Balloon", me)
+        bpy.context.scene.collection.objects.link(ball)
+        bpy.context.view_layer.objects.active = ball
+        ball.select_set(True)
+        frb.LAST_REPORT = None
+        res = bpy.ops.object.formrelax_relax(model="spring", rest_factor=1.0 / scale, pressure=1.05,
+                                             anchor_group="", tol=1e-10, max_escapes=esc)
+        assert res == {"FINISHED"}
+        got = obj_points(bpy.context.active_object)
+        edge = np.linalg.norm(got[e[:, 1]] - got[e[:, 0]], axis=1).mean()
+        msg, warns = frb.LAST_REPORT
+        print(f"stability, max escapes {esc}: '{msg}'; warnings {warns}; edge {edge:.6f} "
+              f"(stable {a_s:.6f}, unstable {a_u:.6f})")
+        assert len(warns) == 1
+        if esc:
+            assert "stable (rightmost eigenvalue" in msg and "1 unstable equilibrium" in warns[0]
+            assert abs(edge - a_s) < 1e-5
+        else:
+            assert "UNSTABLE" in msg and warns[0].startswith("the equilibrium found is unstable")
+            assert abs(edge - a_u) < 1e-5
+
     ok = True
 except Exception:
     traceback.print_exc()

@@ -146,3 +146,43 @@ def test_open_mesh_with_corner_anchors_and_edge_cables():
     assert r2.converged and info2["cables"].tension_only
     with pytest.raises(ValueError):
         frc.build_system(pts, faces, cable_tension=1.0, cable_stiffness=1.0)
+
+
+def _unstable_balloon(p=1.05):
+    """A spring icosahedron under pressure p (limit 1.088), started just outside its unstable state.
+
+    Returns the start points, faces, rest factor and the stable and unstable edge lengths.
+    """
+    v, f = fr.mesh.icosphere(0)
+    e = fr.mesh.edges_from_faces(f)
+    L0 = np.linalg.norm(v[e[:, 1]] - v[e[:, 0]], axis=1).mean()
+    c = p * 1.25 * (3.0 + 5.0**0.5)
+    disc = np.sqrt(30.0**2 - 4 * c * 30.0 * L0)
+    a_s, a_u = (30.0 - disc) / (2 * c), (30.0 + disc) / (2 * c)
+    scale = 1.02 * a_u / L0
+    return v * scale, f, 1.0 / scale, a_s, a_u
+
+
+def test_result_info_reports_stability():
+    """relax_arrays puts Result.stable / stability_eig / escapes into info, with a message and warnings."""
+    pts, faces, rest, a_s, a_u = _unstable_balloon()
+    kw = dict(model="spring", rest_factor=rest, pressure=1.05, anchors=None, tol=1e-10, method="auto")
+    edge = lambda x: np.linalg.norm(x[info["edges"][:, 1]] - x[info["edges"][:, 0]], axis=1).mean()  # noqa: E731
+    # Default: Newton lands on the unstable branch, the check leaves it.
+    x, r, info = frc.relax_arrays(pts, faces, **kw)
+    assert info["stable"] is True and info["escapes"] == 1 and info["stability_eig"] < 0
+    assert abs(edge(x) - a_s) < 1e-8
+    assert "stable (rightmost eigenvalue" in info["message"]
+    assert len(info["warnings"]) == 1 and "1 unstable equilibrium" in info["warnings"][0]
+    # No escapes allowed: the unstable state is reported as such.
+    x, r, info = frc.relax_arrays(pts, faces, max_escapes=0, **kw)
+    assert info["stable"] is False and info["escapes"] == 0 and info["stability_eig"] > 1e-3
+    assert abs(edge(x) - a_u) < 1e-8
+    assert "UNSTABLE (eigenvalue +4.47e-02)" in info["message"]
+    assert len(info["warnings"]) == 1 and info["warnings"][0].startswith("the equilibrium found is unstable:")
+    # A plain stable problem: no warning. Unchecked (stability off): said so.
+    pts, faces = _grid()
+    x, r, info = frc.relax_arrays(pts, faces, pressure=0.1, tol=1e-10, method="auto")
+    assert info["warnings"] == [] and "stable (rightmost" in info["message"]
+    x, r, info = frc.relax_arrays(pts, faces, pressure=0.1, tol=1e-10, stability=False)
+    assert info["stable"] is None and info["warnings"] == [] and "stability not checked" in info["message"]

@@ -863,3 +863,35 @@ along its unstable modes if not. Done, tested, committed locally.
   so an instability that is not among the softest modes (a complex pair
   crossing far from zero) would be missed; the FreeCAD panel and Blender
   operator do not show `Result.stable` yet.
+
+### Hosts show stability (2026-11-29)
+
+- `formrelax.model.stability_report(result)` -> `(text, warning)` and
+  `describe_result(result, info)` -> `(message, warnings)`: one wording for
+  every host. Text: `stable (rightmost eigenvalue -5.48e-02)`,
+  `UNSTABLE (eigenvalue +4.47e-02)` or `stability not checked` (dynamic
+  relaxation alone, the auto default). Warnings: not converged; Newton first
+  ended at N unstable equilibria and the solver left for a stable one; the
+  final state is unstable. `relax_arrays` takes `stability` and
+  `max_escapes` and puts `stable`, `stability_eig`, `escapes`, `message`,
+  `warnings` into `info` (so FreeCAD's `result.info` has them).
+- FreeCAD macro: Report view line is `info["message"]`, each warning goes
+  through `Console.PrintWarning`; new constant `MAX_ESCAPES = 3`. Task
+  panel: status line is the message, plus a bold orange warning label shown
+  only when there are warnings; new Rest factor spin box (the springs model
+  had no way to set it in the panel). Blender operator: INFO report with
+  the message, one WARNING report per warning, new Max escapes property;
+  `formrelax_blender.LAST_REPORT` keeps the last `(message, warnings)` (a
+  script cannot read an operator's reports in background mode).
+- Test case in every host: the spring icosahedron at p = 1.05 started at
+  1.02 x the unstable edge (built from `fr.mesh.icosphere(0)`, model
+  "spring", rest factor 1 / scale). Default: 3 Newton steps land on the
+  unstable state, one escape, edge 1.765479 (stable root), warning shown;
+  `max_escapes=0`: edge 2.599847, `UNSTABLE (eigenvalue +4.47e-02)`.
+  pytest (`test_result_info_reports_stability`), FreeCAD headless (step 7),
+  macro (both variants), panel (escape case; the spin box rounds the rest
+  factor to 4 decimals, so it compares with formrelax run directly on the
+  panel's value, 1.6e-8), Blender operator (both variants). All host
+  scripts passed (flatpak FreeCAD 1.1.4, Blender 5.2.5 snap). Found on the
+  way: numpy 2's `repr(np.float64)` is `np.float64(...)`, which broke the
+  macro test's constant substitution; cast to float.

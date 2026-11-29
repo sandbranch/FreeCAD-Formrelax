@@ -247,6 +247,38 @@ try:
     assert r7.converged and r7.info["model"] == "membrane" and dev7 < 5e-4
     out["cable_arc_dev"] = dev7
 
+    step("7 stability")
+    # 7. Stability in result.info: a spring icosahedron under pressure 1.05
+    #    (limit 1.088), started just outside its unstable state. Newton lands
+    #    there; by default the solver leaves it for the stable state.
+    v8, f8 = fr.mesh.icosphere(0)
+    e8 = fr.mesh.edges_from_faces(f8)
+    L8 = np.linalg.norm(v8[e8[:, 1]] - v8[e8[:, 0]], axis=1).mean()
+    c8 = 1.05 * 1.25 * (3.0 + 5.0**0.5)
+    disc8 = np.sqrt(900.0 - 120.0 * c8 * L8)
+    a_s8, a_u8 = (30.0 - disc8) / (2 * c8), (30.0 + disc8) / (2 * c8)
+    scale8 = 1.02 * a_u8 / L8
+    ball = doc.addObject("Mesh::Feature", "Balloon")
+    ball.Mesh = frc.arrays_to_mesh(v8 * scale8, f8)
+    doc.recompute()
+    stab = {}
+    for esc in (3, 0):
+        new8, r8 = frc.relax_object(ball, name=f"Balloon_esc{esc}", model="spring", rest_factor=1.0 / scale8,
+                                    pressure=1.05, tol=1e-10, max_escapes=esc)
+        p8, _ = frc.mesh_to_arrays(new8)
+        edge8 = np.linalg.norm(p8[e8[:, 1]] - p8[e8[:, 0]], axis=1).mean()
+        i8 = r8.info
+        print(f"stability, max_escapes {esc}: {i8['message']}; warnings {i8['warnings']}; edge {edge8:.6f} "
+              f"(stable {a_s8:.6f}, unstable {a_u8:.6f})")
+        assert i8["stable"] == r8.stable and i8["escapes"] == r8.escapes and i8["stability_eig"] == r8.stability_eig
+        assert len(i8["warnings"]) == 1
+        if esc:
+            assert r8.stable and r8.escapes == 1 and abs(edge8 - a_s8) < 1e-5
+        else:
+            assert r8.stable is False and r8.stability_eig > 1e-3 and abs(edge8 - a_u8) < 1e-5
+        stab[f"esc{esc}"] = {"stable": r8.stable, "eig": r8.stability_eig, "escapes": r8.escapes}
+    out["stability"] = stab
+
     step("writing json")
     with open(os.environ.get("FORMRELAX_OUT", os.path.expanduser("~/formrelax_fc_out.json")), "w") as fh:
         json.dump(out, fh)

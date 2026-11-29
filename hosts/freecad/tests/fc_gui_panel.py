@@ -79,6 +79,7 @@ try:
     w(f"relax: status '{panel.status.text()}'; preview vs direct formrelax {d:.1e}; centre z {centre_z(prev):.5f} "
       f"(Poisson series 0.0737 p a^2 / T = {0.0736713 * 0.2:.5f})")
     assert panel.result.converged and "converged" in panel.status.text() and "iterations" in panel.status.text()
+    assert "stable (rightmost eigenvalue" in panel.status.text() and not panel.warning.isVisible()
     assert d < 1e-6 and info["model"] == "membrane"
 
     # 2. Live: tick it, move the tension slider; the timer relaxes again from
@@ -157,6 +158,43 @@ try:
     p2.reject()
     assert doc.getObject(name) is None and not FreeCADGui.Control.activeDialog()
     w(f"Cancel: preview {name} removed, panel closed")
+
+    # 6. Stability shown: a spring icosahedron under pressure 1.05 (limit
+    #    1.088), started just outside its unstable state. Newton lands there,
+    #    the check leaves it for the stable state, and the panel says so.
+    v, f = fr.mesh.icosphere(0)
+    e = fr.mesh.edges_from_faces(f)
+    L0 = np.linalg.norm(v[e[:, 1]] - v[e[:, 0]], axis=1).mean()
+    c = 1.05 * 1.25 * (3.0 + 5.0**0.5)
+    disc = np.sqrt(900.0 - 120.0 * c * L0)
+    a_s, a_u = (30.0 - disc) / (2 * c), (30.0 + disc) / (2 * c)
+    scale = 1.02 * a_u / L0
+    ball = doc.addObject("Mesh::Feature", "Balloon")
+    ball.Mesh = frc.arrays_to_mesh(v * scale, f)
+    doc.recompute()
+    FreeCADGui.Selection.clearSelection()
+    FreeCADGui.Selection.addSelection(ball)
+    p3 = formrelax_panel.show_panel()
+    p3.model.setCurrentIndex(p3.model.findText("spring"))
+    p3.rest.setValue(1.0 / scale)
+    p3.pressure.setValue(1.05)
+    p3.button.click()
+    assert wait_for(lambda: p3.result is not None)
+    bp, _ = frc.mesh_to_arrays(p3.preview)
+    edge = np.linalg.norm(bp[e[:, 1]] - bp[e[:, 0]], axis=1).mean()
+    # The spin box keeps 4 decimals of the rest factor: compare with formrelax
+    # run directly on the panel's own value (and the stable edge for it).
+    bs, _ = frc.mesh_to_arrays(ball)
+    ref3, r3, _ = relax_arrays(bs, f, model="spring", rest_factor=p3.rest.value(), pressure=1.05, anchors=None,
+                               tol=1e-9)
+    d3 = np.abs(bp - ref3).max()
+    w(f"stability: status '{p3.status.text()}'; warning '{p3.warning.text()}'; edge {edge:.6f} "
+      f"(stable {a_s:.6f}, unstable {a_u:.6f} at the unrounded rest factor); preview vs direct {d3:.1e}")
+    assert p3.result.stable and p3.result.escapes == 1 and r3.stable and r3.escapes == 1
+    assert d3 < 1e-5 and abs(edge - a_s) < 1e-3 < abs(edge - a_u)
+    assert p3.warning.isVisible() and "1 unstable equilibrium" in p3.warning.text()
+    assert "stable (rightmost eigenvalue" in p3.status.text()
+    p3.reject()
     w("FORMRELAX_PANEL_OK")
 except Exception:
     w(traceback.format_exc())

@@ -231,10 +231,22 @@ new_obj, result = frc.relax_object(obj, anchors=corner_ids,   # free edges on ca
 
 `hosts/freecad/FormRelaxPanel.FCMacro` opens a task panel for the
 selected mesh: model, tension and pressure (spin boxes with sliders),
-edge cable tension, volume, a Relax button with a live iteration count,
-and a Live mode that relaxes again whenever a value changes; the
-preview mesh updates while it iterates. OK keeps the result, Cancel
-removes it.
+the springs' rest factor, edge cable tension, volume, a Relax button
+with a live iteration count, and a Live mode that relaxes again whenever
+a value changes; the preview mesh updates while it iterates. OK keeps
+the result, Cancel removes it.
+
+Every host reports the result's stability (see "Solver methods" below): the
+macro's Report view line, the panel's status line and the Blender
+operator's report end with `stable (rightmost eigenvalue ...)`,
+`UNSTABLE (eigenvalue ...)` or `stability not checked` (dynamic
+relaxation alone), and a warning follows when the solver had to leave an
+unstable equilibrium on its way, when the final state is unstable, or
+when it did not converge. `result.info` carries `stable`,
+`stability_eig`, `escapes`, `message` and `warnings`
+(`formrelax.model.describe_result`). The macro's `MAX_ESCAPES` and the
+Blender redo panel's Max escapes set how many unstable states to leave
+(0: only report).
 
 `hosts/freecad/FormRelax.FCMacro` does a one-shot relax from the GUI: select a
 mesh (or Part object), optionally plus some Draft points to pull the

@@ -38,6 +38,7 @@ bl_info = {
 }
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
+LAST_REPORT = None  #: (message, warnings) of the operator's last run, for scripts and tests
 
 
 def _ensure_formrelax():
@@ -186,6 +187,8 @@ if bpy is not None:
             ("newton", "Newton", ""), ("dr", "Dynamic relaxation", "")])
         tol: FloatProperty(name="Tolerance", default=1e-9, min=0.0, precision=12)
         max_iter: IntProperty(name="Max iterations", default=100_000, min=1)
+        max_escapes: IntProperty(name="Max escapes", default=3, min=0,
+                                 description="Unstable equilibria to leave before reporting one (0: only report)")
 
         @classmethod
         def poll(cls, context):
@@ -215,17 +218,19 @@ if bpy is not None:
             try:
                 out, result, info = relax_mesh_object(obj, anchor_group=self.anchor_group, output=self.output,
                                                       tol=self.tol, max_iter=self.max_iter, method=self.method,
-                                                      callback=progress, **kw)
+                                                      callback=progress, max_escapes=self.max_escapes, **kw)
             except (ValueError, ImportError, FloatingPointError) as exc:
                 self.report({"ERROR"}, f"FormRelax: {exc}")
                 return {"CANCELLED"}
             finally:
                 wm.progress_end()
-            msg = (f"FormRelax ({info['model']}): {'converged' if result.converged else 'NOT converged'} in "
-                   f"{result.iterations} iterations, residual {result.residual:.2e}")
-            if info.get("volume_goal") is not None:
-                msg += f", pressure {info['volume_goal'].pressure:.5g}"
-            self.report({"INFO"} if result.converged else {"WARNING"}, msg)
+            # Summary line (with the result's stability), then one warning per
+            # problem: not converged, an unstable equilibrium left or kept.
+            self.report({"INFO"}, f"FormRelax ({info['message']})")
+            for w in info["warnings"]:
+                self.report({"WARNING"}, f"FormRelax: {w}")
+            global LAST_REPORT
+            LAST_REPORT = (info["message"], list(info["warnings"]))
             if self.output == "NEW_OBJECT":
                 obj.select_set(False)
                 out.select_set(True)

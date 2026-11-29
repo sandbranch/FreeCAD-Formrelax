@@ -191,11 +191,55 @@ def build_system(
                     "faces": faces, "flipped": flipped, "volume_goal": vgoal, "cables": cables}
 
 
-def relax_arrays(points, faces, tol=1e-9, max_iter=100_000, method="auto", callback=None, **build_kwargs):
+def stability_report(result):
+    """Stability of a :class:`~formrelax.solver.Result` in words, for host reports.
+
+    Returns ``(text, warning)``: a short note for the summary line, and a
+    warning sentence (or ``None``) when an unstable equilibrium was left
+    (``result.escapes``) or the final state is unstable (``result.stable``
+    is False). Shared by the FreeCAD macro and task panel and the Blender
+    operator, so every host says the same thing.
+    """
+    stable, eig, escapes = result.stable, result.stability_eig, result.escapes
+    if stable is None:
+        return "stability not checked", None
+    plural = "um" if escapes == 1 else "a"
+    if stable:
+        text = f"stable (rightmost eigenvalue {eig:.2e})"
+        if not escapes:
+            return text, None
+        return text, (f"Newton steps first ended at {escapes} unstable equilibri{plural}; the solver left "
+                      f"along the unstable modes and this is a different, stable equilibrium")
+    text = f"UNSTABLE (eigenvalue {eig:+.2e})"
+    tail = f" after {escapes} escape attempt{'s' if escapes != 1 else ''}" if escapes else ""
+    return text, (f"the equilibrium found is unstable{tail}: a small disturbance would move it away "
+                  f"(try method 'dr', other settings, or a different start)")
+
+
+def describe_result(result, info):
+    """``(message, warnings)``: one summary line and a list of warning lines for a host report."""
+    msg = (f"{info['model']}: {'converged' if result.converged else 'NOT converged'} after "
+           f"{result.iterations} iterations ({result.newton_steps} Newton), residual {result.residual:.2e}")
+    if info.get("volume_goal") is not None:
+        msg += f", pressure {info['volume_goal'].pressure:.5g}"
+    text, warning = stability_report(result)
+    msg += f", {text}"
+    warnings = []
+    if not result.converged:
+        warnings.append("not converged: the shape is not an equilibrium yet (raise the iteration limit)")
+    if warning:
+        warnings.append(warning)
+    return msg, warnings
+
+
+def relax_arrays(points, faces, tol=1e-9, max_iter=100_000, method="auto", callback=None, stability="auto",
+                 max_escapes=3, **build_kwargs):
     """Build and relax; returns ``(relaxed_points, result, info)``.
 
-    ``method`` and ``callback`` go to :func:`formrelax.relax`; the rest to
-    :func:`build_system`.
+    ``method``, ``callback``, ``stability`` and ``max_escapes`` go to
+    :func:`formrelax.relax`; the rest to :func:`build_system`. ``info``
+    also gets ``stable``, ``stability_eig`` and ``escapes`` (copies of the
+    result's), and ``message`` and ``warnings`` from :func:`describe_result`.
     """
     system, info = build_system(points, faces, **build_kwargs)
     if not len(info["anchor_indices"]) and info["volume_goal"] is None and not any(
@@ -204,5 +248,8 @@ def relax_arrays(points, faces, tol=1e-9, max_iter=100_000, method="auto", callb
         # Without supports (or a volume) a force density net or a soap film collapses to a point.
         if info["model"] in ("force_density", "membrane"):
             raise ValueError(f"nothing is anchored; a {info['model']} model would collapse")
-    result = relax(system, tol=tol, max_iter=max_iter, method=method, callback=callback)
+    result = relax(system, tol=tol, max_iter=max_iter, method=method, callback=callback, stability=stability,
+                   max_escapes=max_escapes)
+    info.update(stable=result.stable, stability_eig=result.stability_eig, escapes=result.escapes)
+    info["message"], info["warnings"] = describe_result(result, info)
     return result.positions, result, info
