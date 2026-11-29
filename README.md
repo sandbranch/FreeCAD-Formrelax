@@ -20,10 +20,25 @@ FreeCAD adapter and macro live in `hosts/freecad/`, a Blender add-on in
 pip install -e .            # needs numpy only
 pip install -e .[fast]      # adds scipy: sparse Newton steps for large problems
 pip install -e .[test]      # adds pytest and scipy for the tests
-python -m pytest -s          # about 45 s
-python -m pytest -s -m slow  # refinement studies, about 20 s more
+python -m pytest -s          # about a minute
+python -m pytest -s -m slow  # refinement studies and the OCC sphere escape, about a minute more
 FORMRELAX_TEST_METHOD=dr python -m pytest   # the suite with one solver forced (dr or newton)
 ```
+
+## Gallery
+
+Each image comes from a short script in `examples/` (`python3
+examples/make_gallery.py` reruns them all; matplotlib draws the images,
+and without it the scripts still run and print their checks):
+
+| | |
+|---|---|
+| ![Hanging chain](docs/images/hanging_chain.png) | ![Minimal surface on a hypar boundary](docs/images/hypar.png) |
+| `hanging_chain.py`: 50 stiff links vs the catenary, 3.2e-4 apart | `hypar.py`: soap film on a hypar boundary (a minimal surface, up to 4.7e-3 from z = 0.5 x y) |
+| ![Catenoid](docs/images/catenoid.png) | ![Cushion](docs/images/cushion.png) |
+| `catenoid.py`: film between two rings, radial error 8.5e-4 | `cushion.py`: square membrane, edge held, under pressure |
+| ![Bubble on a ring](docs/images/bubble_on_ring.png) | ![Sail](docs/images/sail.png) |
+| `bubble_on_ring.py`: film on a ring holding a hemisphere's volume, pressure 2.003 (Laplace: 2) | `sail.py`: film on four corners at alternating heights, cables on the free edges |
 
 ## Example: a hanging chain
 

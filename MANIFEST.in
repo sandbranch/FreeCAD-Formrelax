@@ -1,8 +1,10 @@
 # The sdist carries what the test suite needs (fixtures, the FreeCAD
-# adapter it imports) and the host adapters and benchmarks; the wheel
-# carries only the formrelax package.
+# adapter it imports), the host adapters, benchmarks, examples and
+# gallery images; the wheel carries only the formrelax package.
 graft tests
 graft hosts
 graft bench
+graft examples
+graft docs
 prune hosts/blender/dist
 global-exclude __pycache__ *.py[cod] .stage.*

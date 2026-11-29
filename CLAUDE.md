@@ -832,3 +832,34 @@ along its unstable modes if not. Done, tested, committed locally.
   `numpy.linalg.eig` of a 2607 square matrix with its default thread
   count (24); `OPENBLAS_NUM_THREADS=8` works. Only the slow symmetric
   part test does a dense eig.
+
+### Examples gallery, host re-checks (2026-11-29)
+
+- `examples/`: `hanging_chain.py`, `hypar.py`, `catenoid.py`,
+  `cushion.py`, `bubble_on_ring.py`, `sail.py`, each printing its check
+  and writing `docs/images/<name>.png` (matplotlib, optional; an output
+  path as first argument overrides); `make_gallery.py` runs all (about
+  5 s); `_common.py` has the renderer and a numpy-only disk mesh (rings
+  zipped into triangles, no scipy Delaunay). PNGs 21 to 102 kB, 460x370,
+  checked by eye. README "Gallery" section; MANIFEST grafts `examples`
+  and `docs`. Printed results (all auto, all `stable True`): chain 3.2e-4
+  from the catenary (51 iterations); hypar boundary minimal surface
+  4.7e-3 from z = 0.5 x y (expected, it is not the hypar); catenoid
+  48x25 radial error 8.5e-4; cushion (sigma 1, p 2) centre 0.1612;
+  bubble on a ring, 817 vertices, hemisphere to 2.8e-3, pressure 2.0030;
+  sail (T 3, corners 0.9 / 0 / 0 / 0.9) edge midpoint pulled in to
+  y = -0.7968. Chose matplotlib over FreeCAD screenshots: no host and
+  no Xvfb needed to regenerate.
+- Re-checked after the stability change, memory capped, one at a time:
+  `run_freecad_tests.sh` (flatpak 1.1.4) ALL FREECAD CHECKS PASSED, same
+  numbers as before; `run_blender_tests.sh` ALL BLENDER CHECKS PASSED
+  (same numbers); `build_extension.sh` builds
+  `formrelax-0.5.0.zip` (62 kB, 17 vendored package files) and
+  `extension validate` passes. `build_extension.sh` ran Blender without
+  the memory cap; it now wraps it in `systemd-run` like the test script.
+- Open: the escape from an unstable state is a full DR run (25 s on the
+  OCC sphere vs 4.5 s for DR from the start, because that stable state
+  has a very soft mode); the check finds the eigenvalues nearest zero,
+  so an instability that is not among the softest modes (a complex pair
+  crossing far from zero) would be missed; the FreeCAD panel and Blender
+  operator do not show `Result.stable` yet.
