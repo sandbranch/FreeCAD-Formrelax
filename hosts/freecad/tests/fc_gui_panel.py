@@ -79,7 +79,7 @@ try:
     w(f"relax: status '{panel.status.text()}'; preview vs direct formrelax {d:.1e}; centre z {centre_z(prev):.5f} "
       f"(Poisson series 0.0737 p a^2 / T = {0.0736713 * 0.2:.5f})")
     assert panel.result.converged and "converged" in panel.status.text() and "iterations" in panel.status.text()
-    assert "stable (rightmost eigenvalue" in panel.status.text() and not panel.warning.isVisible()
+    assert "stable (rightmost eigenvalue" in panel.status.text() and panel.warning.isHidden()
     assert d < 1e-6 and info["model"] == "membrane"
 
     # 2. Live: tick it, move the tension slider; the timer relaxes again from
@@ -192,7 +192,7 @@ try:
       f"(stable {a_s:.6f}, unstable {a_u:.6f} at the unrounded rest factor); preview vs direct {d3:.1e}")
     assert p3.result.stable and p3.result.escapes == 1 and r3.stable and r3.escapes == 1
     assert d3 < 1e-5 and abs(edge - a_s) < 1e-3 < abs(edge - a_u)
-    assert p3.warning.isVisible() and "1 unstable equilibrium" in p3.warning.text()
+    assert not p3.warning.isHidden() and "1 unstable equilibrium" in p3.warning.text()
     assert "stable (rightmost eigenvalue" in p3.status.text()
     p3.reject()
     w("FORMRELAX_PANEL_OK")
