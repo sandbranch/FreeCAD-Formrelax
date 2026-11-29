@@ -20,7 +20,7 @@ FreeCAD adapter and macro live in `hosts/freecad/`, a Blender add-on in
 pip install -e .            # needs numpy only
 pip install -e .[fast]      # adds scipy: sparse Newton steps for large problems
 pip install -e .[test]      # adds pytest and scipy for the tests
-python -m pytest -s          # about a minute
+python -m pytest -s          # about 35 s
 python -m pytest -s -m slow  # refinement studies and the OCC sphere escape, about a minute more
 FORMRELAX_TEST_METHOD=dr python -m pytest   # the suite with one solver forced (dr or newton)
 ```

@@ -895,3 +895,41 @@ along its unstable modes if not. Done, tested, committed locally.
   scripts passed (flatpak FreeCAD 1.1.4, Blender 5.2.5 snap). Found on the
   way: numpy 2's `repr(np.float64)` is `np.float64(...)`, which broke the
   macro test's constant substitution; cast to float.
+
+### Faster default test run (2026-11-29)
+
+Default `pytest` 55 s -> 33 s on this machine (90 tests; `=dr` 56 -> 40 s,
+`=newton` 34 s); slow set now 8 tests, 54 s. Every feature keeps a fast
+test. Changes, measured per test:
+
+- stiff chain DR vs Newton, 12.0 -> 2.4 s: its tight Newton reference used
+  `tol=1e-12`, below this chain's roundoff floor (the residual stalls at
+  4e-11 to 9e-11), so it never converged and dynamic relaxation ran on to
+  `max_iter` (100 000 iterations, 11 s) while the assertion still passed.
+  Now `tol=2e-10`: same positions to 4e-16. (Solver note: a Newton run
+  that stalls at roundoff hands the remaining iterations to DR; not
+  changed.)
+- CST inflated disc vs Hencky, 5.5 -> 1.2 s: fast test is the coarse disc
+  (error 7.8e-3 < 1e-2); the two-level ratio moved to
+  `test_cst_inflated_disc_refinement` (slow). The fine disc spends about
+  120 iterations creeping from the flat unstressed sheet before Newton
+  converges (no out of plane stiffness at the start).
+- film beyond critical separation, 4.1 -> 2.3 s: `max_iter` 2500 -> 300
+  (neck already 1e-4 there). Most of the remaining time is the Newton
+  attempts on a problem with no equilibrium (1.7 s) before DR.
+- free floating MeshPart box, 4.6 -> 2.9 s: the rigid-modes-kept run (the
+  drift demonstration) uses `method="dr"`; Newton on that ungauged body only
+  failed (1.1 s).
+- film on a ring holding a cap volume, h = 1: 2.8 -> 0.5 s. Constant mode
+  now starts from a paraboloid of the target volume; the coarse mesh still
+  starts flat (`flat=True`), so the flat start stays covered. From flat
+  the solver projects the disk onto the hemisphere's volume, a strongly
+  distorted start, and Newton creeps: n = 12, 46 iterations / 2.6 s; n = 24
+  (slow test), 904 iterations / 10 s; from the paraboloid 5 steps, 0.3 s
+  and 1.1 s, same errors to all digits.
+- catenoid convergence: k = 4 level moved to `test_catenoid_refinement`
+  (slow); fast keeps k = 1, 2 (ratio 4.19) and the random meshes.
+- slow dense eig test: the two dense eigen solves run in a child process
+  with `OPENBLAS_NUM_THREADS=8` (the thread count can only be set before
+  numpy loads OpenBLAS), so it cannot segfault on this machine's system
+  numpy with 24 threads. Same values (5.88e-16, 7.82e-06), 7 s.

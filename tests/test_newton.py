@@ -109,7 +109,9 @@ def test_stiff_chain_newton_matches_dynamic_relaxation():
     # Both are equilibria to tol = 3e-8; the chain's softest mode makes that
     # a position difference of order 1e-8 (measured 1.4e-8). Against a tight
     # Newton reference, each is within that.
-    ref = fr.relax(_chain(50, 1e4), tol=1e-12, method="newton").positions
+    # (2e-10: the residual of this chain stalls at 4e-11 to 9e-11 from roundoff, so
+    # a 1e-12 reference never converged and ran into max_iter, 11 s.)
+    ref = fr.relax(_chain(50, 1e4), tol=2e-10, method="newton").positions
     assert np.abs(dr.positions - ref).max() < 5e-8 and np.abs(nt.positions - ref).max() < 5e-8
 
 

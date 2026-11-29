@@ -246,11 +246,18 @@ def test_constant_volume_bubble_refinement():
 # films on a ring, and on a plane
 # ---------------------------------------------------------------------------
 
-def _cap(n, h, mode="constant", a=1.0):
+def _cap(n, h, mode="constant", a=1.0, flat=False):
+    """Film on a ring holding a cap volume. Constant mode starts from a paraboloid of
+    that volume, or (``flat=True``) from the flat disk, which the solver first projects
+    onto the volume: a strongly distorted start, from which Newton steps creep (n = 12:
+    46 iterations, 2.6 s; n = 24: 904 iterations, 10 s, against 5 steps and 0.3 s / 1.1 s
+    from the paraboloid)."""
     x0, f = disk(n, a)
     bnd = fr.mesh.boundary_vertices(f)
     V = np.pi * h * (3 * a * a + h * h) / 6
     if mode == "constant":
+        if not flat:
+            x0[:, 2] = 2 * V / (np.pi * a**4) * (a * a - x0[:, 0] ** 2 - x0[:, 1] ** 2)
         g = fr.VolumeGoal(f, "constant", volume=V)
     else:  # gas law with p0 V0 = 2 sigma / R * V, so that the cap of height h is the answer
         x0[:, 2] = 0.1 * (a * a - x0[:, 0] ** 2 - x0[:, 1] ** 2)  # V = 0 flat: infinite gas pressure
@@ -267,7 +274,7 @@ def _cap(n, h, mode="constant", a=1.0):
 
 @pytest.mark.parametrize("h", [1.0, 0.5])
 def test_film_on_ring_holding_a_volume_is_a_spherical_cap(h):
-    res = [_cap(n, h) for n in (6, 12)]
+    res = [_cap(6, h, flat=True), _cap(12, h)]  # the coarse one from the flat disk
     for nv, dev, lap, its in res:
         print(f"\ncap h = {h}, {nv} vertices: max distance from the sphere / R {dev:.2e}, "
               f"multiplier vs 2 sigma / R {lap:.1e}, {its} iterations", end="")
@@ -325,13 +332,13 @@ def test_free_floating_bubble_on_an_irregular_mesh_needs_the_rigid_modes_removed
     d = np.load(os.path.join(os.path.dirname(__file__), "data", "meshpart_box_0p15.npz"))
     p, f = d["points"], d["faces"]
 
-    def run(rigid, max_iter):
+    def run(rigid, max_iter, method="auto"):
         s = fr.ParticleSystem(p)
         g = fr.VolumeGoal(f, "constant")
         s.add(fr.MembraneGoal(f, SIG), g)
-        return fr.relax(s, tol=1e-10, max_iter=max_iter, rigid=rigid), g
+        return fr.relax(s, tol=1e-10, max_iter=max_iter, rigid=rigid, method=method), g
 
-    r0, _ = run(False, 1000)
+    r0, _ = run(False, 1000, "dr")  # Newton steps on an ungauged free body only fail (1.1 s of them)
     drift = np.linalg.norm(r0.positions.mean(axis=0) - p.mean(axis=0))
     assert not r0.converged and drift > 1.0
     r, g = run("auto", 5000)

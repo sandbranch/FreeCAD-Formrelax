@@ -245,7 +245,7 @@ def test_soap_film_between_rings_is_a_catenoid():
     H = 0.5
     c = _catenoid_c(1.0, H)
     reg, irr = [], []
-    for k in (1, 2, 4):
+    for k in (1, 2):  # k = 4 in the slow refinement test below
         r, rad = _catenoid(k, H)
         assert r.converged
         reg.append(np.abs(rad - c * np.cosh(r.positions[:, 2] / c)).max())
@@ -253,11 +253,24 @@ def test_soap_film_between_rings_is_a_catenoid():
         r, rad = _catenoid(k, H, jitter=0.3)
         assert r.converged
         irr.append(np.abs(rad - c * np.cosh(r.positions[:, 2] / c)).max())
-    print(f"\ncatenoid H/R = {H}, c = {c:.6f}: radial error regular {reg[0]:.2e}, {reg[1]:.2e}, {reg[2]:.2e} "
-          f"(ratios {reg[0] / reg[1]:.2f}, {reg[1] / reg[2]:.2f}); random mesh {irr[0]:.2e}, {irr[1]:.2e} "
-          f"(ratio {irr[0] / irr[1]:.2f})")
-    assert reg[2] < 6e-4 and 3.6 < reg[1] / reg[2] < 4.5
+    print(f"\ncatenoid H/R = {H}, c = {c:.6f}: radial error regular {reg[0]:.2e}, {reg[1]:.2e} "
+          f"(ratio {reg[0] / reg[1]:.2f}); random mesh {irr[0]:.2e}, {irr[1]:.2e} (ratio {irr[0] / irr[1]:.2f})")
+    assert reg[1] < 2.5e-3 and 3.6 < reg[0] / reg[1] < 4.5
     assert irr[1] < 1e-2 and irr[0] / irr[1] > 2.8
+
+
+@pytest.mark.slow
+def test_catenoid_refinement():
+    H = 0.5
+    c = _catenoid_c(1.0, H)
+    reg = []
+    for k in (1, 2, 4):
+        r, rad = _catenoid(k, H)
+        assert r.converged
+        reg.append(np.abs(rad - c * np.cosh(r.positions[:, 2] / c)).max())
+    print(f"\ncatenoid refinement: {reg[0]:.2e}, {reg[1]:.2e}, {reg[2]:.2e} "
+          f"(ratios {reg[0] / reg[1]:.2f}, {reg[1] / reg[2]:.2f})")
+    assert reg[2] < 6e-4 and 3.6 < reg[0] / reg[1] < 4.5 and 3.6 < reg[1] / reg[2] < 4.5
 
 
 def test_catenoid_near_critical_separation_takes_the_stable_branch():
@@ -274,7 +287,7 @@ def test_film_beyond_critical_separation_pinches_off():
     H = 0.70
     with pytest.raises(ValueError):
         _catenoid_c(1.0, H)  # no catenoid exists
-    r, rad = _catenoid(2, H, max_iter=2500)
+    r, rad = _catenoid(2, H, max_iter=300)  # pinched (neck 1e-4) by then
     print(f"\nrings at H/R = {H}: converged {r.converged}, neck radius after {r.iterations} iterations {rad.min():.3f}")
     assert not r.converged and rad.min() < 0.2
 
@@ -387,13 +400,13 @@ def _disc(K):
     return np.column_stack([P, np.zeros(len(P))]), _orient_up(P, Delaunay(P).simplices), np.arange(len(P) - 6 * K, len(P))
 
 
-def test_cst_inflated_disc_matches_hencky():
+def _hencky_disc(levels):
     nu, p = 0.3, 1e-4  # p a / (E t) = 1e-4: strains about 1e-3, so FvK theory applies
     b0 = _hencky_b0(nu)
     assert abs(b0 - 0.6534) < 1e-4
     exact = b0 * p ** (1 / 3)
     errs = []
-    for K in (4, 8):
+    for K in levels:
         x, f, bnd = _disc(K)
         A0 = 0.5 * np.abs(np.cross(x[f[:, 1]] - x[f[:, 0]], x[f[:, 2]] - x[f[:, 0]])[:, 2])
         load = sum(np.bincount(f[:, k], weights=p * A0 / 3, minlength=len(x)) for k in range(3))
@@ -403,6 +416,19 @@ def test_cst_inflated_disc_matches_hencky():
         r = fr.relax(s, tol=1e-14, max_iter=50000)
         assert r.converged
         errs.append(abs(r.positions[0, 2] - exact) / exact)
-    print(f"\nCST inflated disc vs Hencky (b0 = {b0:.5f}): centre deflection rel error {errs[0]:.2e}, "
-          f"{errs[1]:.2e} (ratio {errs[0] / errs[1]:.2f})")
+    print(f"\nCST inflated disc vs Hencky (b0 = {b0:.5f}): centre deflection rel error "
+          + ", ".join(f"{e:.2e}" for e in errs))
+    return errs
+
+
+def test_cst_inflated_disc_matches_hencky():
+    errs = _hencky_disc((4,))
+    assert errs[0] < 1e-2
+
+
+@pytest.mark.slow
+def test_cst_inflated_disc_refinement():
+    # The finer disc takes 4 s: Newton steps creep from the flat, unstressed
+    # sheet (no out of plane stiffness) for about 120 iterations first.
+    errs = _hencky_disc((4, 8))
     assert errs[1] < 3e-3 and errs[0] / errs[1] > 3.0

@@ -207,6 +207,35 @@ def test_occ_sphere_auto_ends_where_dynamic_relaxation_does():
     assert d < 1e-5
 
 
+_DENSE_EIGS = """
+import sys
+import numpy as np
+A = np.load(sys.argv[1])
+print(np.linalg.eigvals(A).real.max(), np.linalg.eigvalsh(0.5 * (A + A.T)).max())
+"""
+
+
+def _dense_eigs(A):
+    """Largest real part of the eigenvalues of A and largest eigenvalue of its symmetric part.
+
+    In a child process with OPENBLAS_NUM_THREADS=8: a system numpy's OpenBLAS
+    segfaulted in this dense eig (2607 square) with its default thread count
+    (24 here), and the thread count can only be set before numpy loads it.
+    """
+    import subprocess
+    import sys
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "A.npy")
+        np.save(path, A)
+        env = dict(os.environ, OPENBLAS_NUM_THREADS="8", OMP_NUM_THREADS="8")
+        out = subprocess.run([sys.executable, "-c", _DENSE_EIGS, path], env=env, capture_output=True, text=True,
+                             check=True, timeout=600)
+    ev, es = map(float, out.stdout.split())
+    return ev, es
+
+
 @pytest.mark.slow
 def test_occ_sphere_symmetric_part_would_give_a_false_alarm():
     """Why the check uses the eigenvalues of J, not of its symmetric part.
@@ -233,8 +262,7 @@ def test_occ_sphere_symmetric_part_would_give_a_false_alarm():
     Q, _ = np.linalg.qr(G)
     P = np.eye(3 * n) - Q @ Q.T
     A = P @ (J / np.sqrt(np.outer(m, m))) @ P
-    ev = np.linalg.eigvals(A).real.max()
-    es = np.linalg.eigvalsh(0.5 * (A + A.T)).max()
+    ev, es = _dense_eigs(A)
     lam, _ = solver.stability(x, None, np.zeros(0), S, S)
     print(f"\nOCC sphere, DR state: largest real eigenvalue {ev:.2e} (Arnoldi {lam.real[0]:.2e}), "
           f"symmetric part {es:.2e}")
