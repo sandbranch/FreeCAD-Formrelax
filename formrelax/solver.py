@@ -91,6 +91,8 @@ find a stable equilibrium (see the ``stability`` parameter).
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import functools
+import inspect
 
 import numpy as np
 
@@ -149,7 +151,7 @@ class _Masses:
         return 0.5 * float(np.einsum("ki,kij,kj->", v, self.block, v))
 
 
-def relax(
+def _relax(
     system,
     tol: float = 1e-8,
     max_iter: int = 100_000,
@@ -218,8 +220,10 @@ def relax(
         (pseudo-transient continuation) Newton steps, see
         :mod:`formrelax.newton`; if they stall, dynamic relaxation finishes.
         ``"auto"`` (default): Newton when scipy is installed (sparse
-        solves) or the problem is small (at most ``AUTO_DENSE_LIMIT``
-        unknowns, dense numpy solves), otherwise dynamic relaxation. Every
+        solves) or the problem is small enough for dense numpy solves (one
+        solve within ``newton.DENSE_SOLVE_BUDGET``, probed once on this
+        host, see :func:`formrelax.newton.dense_newton_pays`), otherwise
+        dynamic relaxation. Every
         method stops on the same test (largest residual force below
         ``tol``), so each result is an equilibrium of the goals; where that
         equilibrium is unique they agree (a free floating body's placement,
@@ -523,11 +527,11 @@ def relax(
 
     newton = None
     if method in ("newton", "auto"):
-        from .newton import AUTO_DENSE_LIMIT, NewtonSolver, have_scipy
+        from .newton import NewtonSolver, dense_newton_pays, have_scipy
         newton = NewtonSolver(goals, n, x, fixed, slide_idx, slide_P, con_goals, linear_solver)
         if not newton.available:
             newton = None
-        elif method == "auto" and not have_scipy() and newton.ndof > AUTO_DENSE_LIMIT:
+        elif method == "auto" and not have_scipy() and not dense_newton_pays(newton.ndof):
             newton = None  # dense numpy solves would cost more than they save
     if newton is not None and has_block and not use_block:
         # Newton (pseudo-transient) steps use block masses as their mass term:
@@ -618,8 +622,17 @@ def relax(
                     E0 = energy(x)
                 newton_steps += 1
                 fails = 0
-                # Switched evolution relaxation, but at least 4x per accepted step.
-                tau = min(tau * max(4.0, phi0 / max(phi, 1e-300)), 1e16)
+                # Switched evolution relaxation, but at least 4x per full accepted step.
+                if alpha < 1.0:
+                    # The step had to be cut: the linear model holds only over a
+                    # fraction of it, so the pseudo time step shrinks with it
+                    # (kept at alpha = 1/2) instead of growing. Growing it anyway
+                    # crept: a flattened gas bubble inflating (162 vertices, z
+                    # squashed to 0.1) took 38 Newton steps, most cut to 1/8,
+                    # then 1079 DR iterations, 4.4 s; now 13 steps, 0.7 s.
+                    tau = tau * 2.0 * alpha
+                else:
+                    tau = min(tau * max(4.0, phi0 / max(phi, 1e-300)), 1e16)
             else:
                 fails += 1
                 tau *= 0.25
@@ -787,3 +800,24 @@ def relax(
         system.positions[:] = x
     return Result(positions=x, converged=converged, iterations=it, residual=residual, resets=resets, history=history,
                   newton_steps=newton_steps, stable=stable, stability_eig=stability_eig, escapes=escapes)
+
+
+@functools.wraps(_relax)
+def relax(system, *args, **kwargs):
+    # Dense Newton solves (no scipy, or linear_solver="dense") run with BLAS
+    # threads capped (threadpoolctl, when installed): an OpenBLAS with one thread
+    # per core spins badly when the machine is loaded (0.8 s instead of 5 ms for
+    # a 1000 x 1000 solve). Scoped to this call; nothing is set at import, since
+    # an environment variable set there either comes too late (numpy already
+    # loaded its BLAS) or changes the user's other numpy code too.
+    from . import newton as _nw
+    p = _SIGNATURE.bind(system, *args, **kwargs).arguments
+    dense = p.get("linear_solver", "auto") == "dense" or not _nw.have_scipy()
+    newton_possible = p.get("method", "auto") != "dr" or p.get("stability", "auto") is True
+    if not (dense and newton_possible):
+        return _relax(system, *args, **kwargs)
+    with _nw.blas_threads():
+        return _relax(system, *args, **kwargs)
+
+
+_SIGNATURE = inspect.signature(_relax)

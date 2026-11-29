@@ -32,7 +32,8 @@ relaxation's rigid mode removal), all in one bordered linear system.
 Solving: scipy's sparse LU when scipy is installed (it stays optional);
 otherwise a dense numpy solve up to ``DENSE_LIMIT`` unknowns. Larger
 problems without scipy report "no Newton step" and dynamic relaxation
-carries on alone.
+carries on alone. ``relax(method="auto")`` without scipy takes dense steps
+only where they pay on this host (:func:`dense_newton_pays`).
 """
 
 from __future__ import annotations
@@ -40,10 +41,19 @@ from __future__ import annotations
 import numpy as np
 
 DENSE_LIMIT = 3000
-#: ``relax(method="auto")`` without scipy uses Newton steps only up to this
-#: many unknowns (dense solves grow as n^3; measured: a 642 vertex bubble,
-#: 1926 unknowns, took 3.7 s dense against 0.67 s of dynamic relaxation).
-AUTO_DENSE_LIMIT = 1000
+#: ``relax(method="auto")`` without scipy takes dense Newton steps only while
+#: one dense solve of the problem's size takes at most this long (seconds),
+#: measured once per process by :func:`dense_newton_pays` with this host's
+#: numpy. Measured (bench/host_bench.py): with a solve up to about 25 ms the
+#: easy problems, where dynamic relaxation needs only a few hundred
+#: iterations, got at most about 0.3 s slower with Newton, while the stiff and
+#: flat start ones got 2 to 300 times faster. That is about 2000 unknowns in
+#: FreeCAD 1.1.4's flatpak (27 ms at 2000) and about 750 in Blender 5.2's snap
+#: (32 ms at 800; its numpy solves 3000 x 3000 in 1.8 s, FreeCAD's in 0.1 s).
+DENSE_SOLVE_BUDGET = 0.025
+#: BLAS threads for dense solves (when threadpoolctl is installed): a 24 thread
+#: OpenBLAS on a loaded machine took 0.8 s for a 1000 x 1000 solve, 8 threads 5 ms.
+DENSE_THREADS = 8
 #: An eigenvalue of ``J v = lambda M v`` (fictitious masses) with real part above
 #: this counts as unstable; see :meth:`NewtonSolver.stability`.
 STABILITY_TOL = 1e-8
@@ -61,6 +71,82 @@ except Exception:  # pragma: no cover - exercised only without scipy
 
 def have_scipy() -> bool:
     return _sp is not None
+
+
+_solve_seconds: dict = {}
+
+
+def dense_solve_seconds(k: int) -> float:
+    """Time of one ``numpy.linalg.solve`` of size ``k`` here (best of two, cached)."""
+    k = int(k)
+    if k not in _solve_seconds:
+        import time
+        rng = np.random.default_rng(0)
+        A = rng.standard_normal((k, k)) + k * np.eye(k)
+        b = rng.standard_normal(k)
+        best = float("inf")
+        for _ in range(2):
+            t0 = time.perf_counter()
+            np.linalg.solve(A, b)
+            best = min(best, time.perf_counter() - t0)
+            if best > 4 * DENSE_SOLVE_BUDGET:
+                break  # clearly over budget: no second, equally slow try
+        _solve_seconds[k] = best
+    return _solve_seconds[k]
+
+
+def dense_newton_pays(size: int, budget: float | None = None) -> bool:
+    """Whether a dense solve of ``size`` unknowns fits :data:`DENSE_SOLVE_BUDGET` here.
+
+    Probes this host's numpy at growing sizes (250, doubling, then ``size``
+    rounded up to 100) and stops as soon as one probe is over budget or a
+    cubic extrapolation from a probe already fits (cubic is pessimistic:
+    larger solves use more threads). The probes cost at most a few times the
+    budget, once per process; an oversubscribed BLAS shows up here as slow
+    solves, and then ``auto`` uses dynamic relaxation.
+    """
+    budget = DENSE_SOLVE_BUDGET if budget is None else budget
+    if size > DENSE_LIMIT:
+        return False
+    target = max(100, -(-int(size) // 100) * 100)
+    p = min(250, target)
+    while True:
+        t = dense_solve_seconds(p)
+        if t > budget:
+            return False
+        if p >= target or t * (target / p) ** 3 <= budget:
+            return True
+        p = target if 2 * p >= target else 2 * p
+
+
+def blas_threads(limit: int | None = None):
+    """Context manager capping BLAS threads (threadpoolctl, if installed; else no-op).
+
+    Scoped, not global: nothing is set at import and the previous limits come
+    back on exit, so code around :func:`formrelax.relax` keeps its own setting.
+    """
+    import contextlib
+    limit = DENSE_THREADS if limit is None else limit
+    ctl = _controller()
+    if ctl is None:
+        return contextlib.nullcontext()
+    blas = [lib for lib in ctl.lib_controllers if lib.user_api == "blas"]
+    if not blas or max(lib.num_threads for lib in blas) <= limit:
+        return contextlib.nullcontext()
+    return ctl.limit(limits=limit, user_api="blas")
+
+
+_ctl = []
+
+
+def _controller():
+    if not _ctl:
+        try:
+            from threadpoolctl import ThreadpoolController
+            _ctl.append(ThreadpoolController())
+        except Exception:  # threadpoolctl missing or too old
+            _ctl.append(None)
+    return _ctl[0]
 
 
 def skew(v: np.ndarray) -> np.ndarray:
@@ -425,15 +511,20 @@ class NewtonSolver:
             return solve
         if size > DENSE_LIMIT:
             return None
-        J = np.zeros((N3, N3))
-        np.add.at(J, (rows, cols), vals)
-        T = np.zeros((N3, ndof))
-        T[tr, tc] = tv
+        # Reduce the triplets through T directly (each full coordinate maps to at
+        # most three reduced ones) instead of forming T.T @ J @ T with dense
+        # matrices: that product cost 2 to 3 times the solve itself.
+        tcol, tval = self._tmap()
         K = np.zeros((size, size))
-        K[:ndof, :ndof] = T.T @ J @ T
+        if len(rows):
+            rr, cr = tcol[rows], tcol[cols]  # (nnz, 3)
+            vr = vals[:, None, None] * tval[rows][:, :, None] * tval[cols][:, None, :]
+            keep = vr != 0.0
+            flat = (rr[:, :, None] * size + cr[:, None, :])[keep]
+            K.reshape(-1)[:] += np.bincount(flat, weights=vr[keep], minlength=size * size)
         if nb:
-            K[:ndof, ndof:] = T.T @ np.array(borders_c).T
-            K[ndof:, :ndof] = np.array(borders_r) @ T
+            K[:ndof, ndof:] = self._reduce(np.array(borders_c)).T
+            K[ndof:, :ndof] = self._reduce(np.array(borders_r))
             if nlow:
                 K[ndof + np.arange(nlow), ndof + np.arange(nlow)] = -1.0
         Kinv = None
@@ -442,19 +533,44 @@ class NewtonSolver:
                 Kinv = np.linalg.inv(K)
             except np.linalg.LinAlgError:
                 return None
+        T = _sp_free_T(tr, tc, tv, N3, ndof)
 
         def solve(R):
             rhs = np.zeros(size)
-            rhs[:ndof] = -(T.T @ np.asarray(R, float).reshape(-1))
+            rhs[:ndof] = -self._reduce(np.asarray(R, float).reshape(1, -1))[0]
             try:
                 sol = Kinv @ rhs if Kinv is not None else np.linalg.solve(K, rhs)
             except np.linalg.LinAlgError:
                 return None
             if not np.all(np.isfinite(sol)):
                 return None
-            return (T @ sol[:ndof]).reshape(n, 3)
+            return T(sol[:ndof]).reshape(n, 3)
 
         return solve
+
+    def _tmap(self):
+        """T as padded per-row lists: reduced columns (3N, 3) and values (zero padding)."""
+        if getattr(self, "_tm", None) is None:
+            tr, tc, tv = self.T
+            N3 = 3 * self.n
+            order = np.argsort(tr, kind="stable")
+            tr, tc, tv = tr[order], tc[order], tv[order]
+            start = np.searchsorted(tr, tr)
+            slot = np.arange(len(tr)) - start
+            col = np.zeros((N3, 3), dtype=np.intp)
+            val = np.zeros((N3, 3))
+            col[tr, slot] = tc
+            val[tr, slot] = tv
+            self._tm = (col, val)
+        return self._tm
+
+    def _reduce(self, B):
+        """``(T.T @ B.T).T`` for full length rows ``B`` (k, 3N) -> (k, ndof)."""
+        col, val = self._tmap()
+        out = np.zeros((len(B), self.ndof))
+        for a in range(3):
+            np.add.at(out, (slice(None), col[:, a]), B * val[:, a])
+        return out
 
     # -- stability ----------------------------------------------------------------
 
@@ -551,6 +667,13 @@ def _rigid_modes(d):
     out = [np.tile(e, (n, 1)) for e in np.eye(3)]
     out += [np.cross(e, d) for e in np.eye(3)]
     return out
+
+
+def _sp_free_T(tr, tc, tv, N3, ndof):
+    """``z -> T @ z`` without a dense T."""
+    def apply(z):
+        return np.bincount(tr, weights=tv * z[tc], minlength=N3)
+    return apply
 
 
 def _have_any(T):

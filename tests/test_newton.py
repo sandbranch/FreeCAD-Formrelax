@@ -134,13 +134,45 @@ def test_auto_without_scipy_uses_dense_newton_for_small_problems(monkeypatch):
     assert not nw.have_scipy()
     r = fr.relax(_chain(30, 1e3), tol=1e-8, method="auto")
     assert r.converged and r.newton_steps > 0
-    # a large problem without scipy falls back to dynamic relaxation
+    # a problem whose dense solve would be over budget falls back to dynamic relaxation
+    monkeypatch.setattr(nw, "DENSE_SOLVE_BUDGET", 1e-12)
     pts, _ = fr.grid(25, 25)
     f = fr.mesh.grid_faces(25, 25)
     s = fr.ParticleSystem(pts)
     s.add(fr.MembraneGoal(f, 1.0), fr.PressureGoal(f, 0.1), fr.AnchorGoal(fr.mesh.boundary_vertices(f)))
     r2 = fr.relax(s, tol=1e-9, method="auto")
     assert r2.converged and r2.newton_steps == 0
+
+
+def test_dense_newton_pays_follows_the_probed_solve_time(monkeypatch):
+    """The auto limit comes from this host's solve speed, probed at few sizes."""
+    probed = []
+
+    def fake(k, rate=1e-9):  # seconds for a size k solve: rate k^3
+        probed.append(k)
+        return rate * k ** 3
+
+    monkeypatch.setattr(nw, "dense_solve_seconds", fake)
+    # 1e-9 k^3 <= 0.025 s up to k = 292
+    assert nw.dense_newton_pays(200, budget=0.025)
+    assert probed == [200]  # target rounded up to 100, probed once
+    probed.clear()
+    assert not nw.dense_newton_pays(1000, budget=0.025)
+    assert probed == [250, 500]  # stops at the first probe over budget
+    assert not nw.dense_newton_pays(nw.DENSE_LIMIT + 1, budget=1e9)
+    # a fast host: one small probe whose cubic extrapolation fits is enough
+    probed.clear()
+    monkeypatch.setattr(nw, "dense_solve_seconds", lambda k: fake(k, 1e-13))
+    assert nw.dense_newton_pays(2000, budget=0.025) and probed == [250]
+
+
+def test_blas_threads_is_scoped():
+    tp = pytest.importorskip("threadpoolctl")
+    before = [i["num_threads"] for i in tp.threadpool_info() if i["user_api"] == "blas"]
+    with nw.blas_threads(1):
+        inside = [i["num_threads"] for i in tp.threadpool_info() if i["user_api"] == "blas"]
+        assert all(t == 1 for t in inside)
+    assert [i["num_threads"] for i in tp.threadpool_info() if i["user_api"] == "blas"] == before
 
 
 def test_free_rigid_motions_of_a_supported_body_are_gauged():
@@ -248,3 +280,27 @@ def test_flat_unstressed_sheet_takes_few_newton_steps():
     assert nt.converged and nt.iterations < 25 and nt.newton_steps == nt.iterations
     dr = fr.relax(_flat_cst_disc(), tol=1e-14, max_iter=100_000, method="dr")
     assert dr.converged and np.abs(dr.positions - nt.positions).max() < 1e-9
+
+
+def test_flattened_gas_bubble_inflates_in_few_newton_steps():
+    """A step cut short by the line search must not grow the pseudo time step.
+
+    Free floating, default (non-variational) membrane, so no energy acceptance:
+    with tau growing 4x after every accepted step, also those cut to 1/8, this
+    took 38 Newton steps and then 1079 DR iterations.
+    """
+    p, f = fr.mesh.icosphere(2)
+    out = {}
+    for method in ("newton", "dr"):
+        s = fr.ParticleSystem(p * np.array([1.0, 1.0, 0.1]))
+        s.add(fr.MembraneGoal(f, 1.0), fr.VolumeGoal(f, "gas", volume=4 / 3 * np.pi, pressure=1.0))
+        out[method] = fr.relax(s, tol=1e-10, method=method)
+        assert out[method].converged
+    assert out["newton"].iterations < 25 and out["newton"].newton_steps > 0
+    # same bubble up to a rigid motion (a free body's placement is a gauge)
+    P, Q = out["newton"].positions, out["dr"].positions
+    pc, qc = P.mean(axis=0), Q.mean(axis=0)
+    U, _, Vt = np.linalg.svd((P - pc).T @ (Q - qc))
+    D = np.diag([1.0, 1.0, np.sign(np.linalg.det(Vt.T @ U.T))])
+    placed = (Vt.T @ D @ U.T @ (P - pc).T).T + qc
+    assert np.abs(placed - Q).max() < 1e-8

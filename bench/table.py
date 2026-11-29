@@ -5,8 +5,9 @@
 
 Runs every case in bench/cases.py with ``method="dr"``, ``"newton"`` and
 ``"auto"``, and with ``"auto"`` once more as if scipy were missing (what
-FreeCAD's flatpak and Blender's snap have: dense Newton steps up to
-``AUTO_DENSE_LIMIT`` unknowns, dynamic relaxation above). The last column is
+FreeCAD's flatpak and Blender's snap have: dense Newton steps while one
+dense solve fits ``newton.DENSE_SOLVE_BUDGET`` on this machine, dynamic
+relaxation above). The last column is
 the largest difference of any result from the ``auto`` one (after a rigid
 placement, since a free floating body's position is a gauge). Wall times on
 whatever machine runs it, one case at a time.

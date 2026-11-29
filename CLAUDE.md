@@ -1121,3 +1121,97 @@ holding a hemisphere's volume, the test suite's Delaunay disk, scipy),
   no energy acceptance, so a flat soap film with mesh control and no volume
   could still creep (none in the bench does: the pillow and Scherk cases take
   5 to 6 steps); free floating systems are excluded from it too.
+
+### Dense Newton limit measured in the hosts; cut steps; BLAS threads (2026-11-29)
+
+CI for e328b66 passed (all four jobs); nothing CI-only was needed.
+
+- `bench/host_bench.py` runs inside a host's own Python (FreeCADCmd from the
+  flatpak, `blender -b --python`, or plain python3 with scipy hidden): 34
+  scipy free cases (chains, nets, bubbles, Scherk, pillows, CST pillow, ring
+  caps, Hencky discs, CST sheets, cable film, flattened bubbles) at 150 to
+  2500 unknowns, each with dr, newton (dense) and auto, recording total time,
+  steps, factorisation and Jacobian time; plus dense solve timings and the
+  library's probe. `bench/host_limit.py fc.json bl.json` prints the summary.
+  Run memory capped, one host at a time.
+- First finding: the dense path spent 2 to 3 times the solve on assembling
+  `T.T @ J @ T` with dense matrices (two N3 x N3 x ndof matmuls). Now the COO
+  triplets go through T directly (each full coordinate maps to at most three
+  reduced ones, `_tmap`, one `bincount` into K): factor on Scherk 23x23 0.42 s
+  -> 0.08 s self time; `T @ z` is a bincount too.
+- Host numpy speed differs by 14x: dense solve 2000 x 2000 FreeCAD 1.1.4
+  flatpak (numpy 2.4.4, OpenBLAS) 27 ms, Blender 5.2.5 snap (numpy 2.3.4)
+  0.6 s; 3000 x 3000: 0.13 s vs 1.8 s. So one constant cannot fit both:
+  FreeCAD gains from Newton up to about 2200 unknowns, Blender loses from
+  about 870 (Scherk 19x19: DR 0.22 s, dense Newton 0.58 s; net 21x21 0.17 vs
+  0.58 s; Scherk 31x31 at 2523 unknowns: 0.6 vs 9.6 s).
+- Easy problems (DR in a few hundred iterations) are 1.2 to 1.7x slower with
+  Newton even at 363 unknowns (Scherk 13x13 0.14 vs 0.24 s): that is the per
+  step cost of the finite difference membrane Jacobian (about 20 ms there)
+  and the stability check, not the dense solve, and it is the same with scipy.
+- Chosen: `AUTO_DENSE_LIMIT` (1000 unknowns) replaced by a runtime probe,
+  `newton.dense_newton_pays(ndof)`: Newton without scipy while one dense solve
+  of the problem's size takes at most `DENSE_SOLVE_BUDGET` = 25 ms here.
+  Probes 250, doubling, then the size rounded up to 100; stops at the first
+  probe over budget or when a cubic extrapolation already fits; cached per
+  size for the process (the task panel's live preview pays once). Probe cost
+  once: up to about 0.4 s (Blender stops at its 1000 probe, 65 ms). With that
+  budget the limit lands near 2000 in FreeCAD and near 750 in Blender, and in
+  both hosts auto was at most about 0.3 s slower than DR on every case except
+  the flattened bubbles below, while chains (20 s -> 0.06 s), Hencky (5.6 s ->
+  0.5 s), CST sheets, cst_pillow, meshpart bubble (5.3 -> 1.4 s in FreeCAD)
+  got 3 to 300x faster where they are under the limit. The price: Hencky 16 /
+  CST sheet 29 (2163 to 2187 unknowns) stay on DR (24 s / 14 s) in both hosts,
+  where dense Newton would take 2.3 / 5.6 s in FreeCAD; Blender's
+  cst_pillow21 (1083) stays on DR, 3.5 s vs 1.3 s.
+- OpenBLAS oversubscription guard: `relax` is now a thin wrapper
+  (`functools.wraps(_relax)`, same signature and docstring) that, when dense
+  solves are possible (no scipy or `linear_solver="dense"`, and Newton or a
+  stability check may run), enters `newton.blas_threads()`: with threadpoolctl
+  installed, BLAS capped at `DENSE_THREADS` = 8 for that call only (a cached
+  `ThreadpoolController`, `limit()` costs 8 us), nullcontext otherwise. Not an
+  env var at import: it would come too late (numpy has loaded BLAS by then)
+  and would change the user's other numpy code. Measured on this machine,
+  load 13: 1000 x 1000 solve 795 ms default (24 threads), 5.6 ms at 4, 5.0 ms
+  at 8, 14 ms at 1. Neither host ships threadpoolctl and neither
+  oversubscribes; without it a slow BLAS just fails the probe, so auto uses
+  DR. The README table was regenerated without `OPENBLAS_NUM_THREADS`.
+- Task 2, creeping. Constructed (`bench/cases.py` and a scratch script):
+  hypar saddle film on a fixed boundary 25x25 (5 steps), the same twisted
+  harder (5), flat film on edge cables with two corners lifted
+  (`cable_film21`, 7 steps, DR 1519 iterations), ring film under load (4),
+  catenoid (5), flattened bubbles with held volume (7), flattened gas bubbles
+  (free floating, default membrane): those crept. 162 vertices squashed to
+  0.05: 41 iterations (27 steps), 1.5 s vs DR 0.25 s; squashed to 0.1: 38
+  steps then handed to DR, 1117 iterations, 4.4 s. Trace: tau grew 4x after
+  every accepted step even when the line search had cut it to 1/8, so the
+  next step overshot, failed, tau fell 4x per failure, round and round.
+  - Tried: energy acceptance for free floating systems (no change: the
+    membrane is not variational anyway) and the plain area as a surrogate
+    energy for the projected membrane (`cable_film21` 7 -> 170 steps, 14.7 s;
+    dropped). Tau left unchanged after a cut step: 1117 -> 598 iterations.
+  - Adopted: after an accepted step that was cut to alpha < 1, `tau *= 2
+    alpha` (kept at 1/2, shrunk below). Squashed 0.1: 1117 -> 15 iterations
+    (4.4 -> 0.63 s), 0.05: 41 -> 16, 642 vertices at 0.05: 34 -> 22; meshpart
+    bubble 18 -> 15 steps, Hencky 8/16 11/12 -> 10/11, chain100 25 -> 26,
+    every other bench case unchanged. New bench cases `cable_film21`,
+    `flat_bubble162`, `flat_bubble642`; test
+    `test_flattened_gas_bubble_inflates_in_few_newton_steps`.
+  - Still slower than DR: the flattened bubbles inflate (volume x10 to x20)
+    in 13 to 16 Newton steps at 40 to 120 ms each against 270 to 440 DR
+    iterations at about 2 ms (flat_bubble162 0.74 vs 0.29 s, flat_bubble642
+    2.7 vs 0.86 s, with scipy too). The per step cost is mostly the coloured
+    finite difference Jacobian of the membrane; an analytic membrane
+    Jacobian is the fix if that matters.
+- Tests: `test_dense_newton_pays_follows_the_probed_solve_time` (fake solve
+  timings: probe order, early stop, DENSE_LIMIT), `test_blas_threads_is_scoped`
+  (threadpoolctl, skipped without), the auto without scipy test now forces the
+  budget to ~0 for its DR case. Fast suite 106 + 1 passed (auto 35 s, `=newton`
+  33 s, `=dr` 46 s), slow set 9 passed (70 s). Hosts re-checked:
+  ALL FREECAD CHECKS PASSED, ALL BLENDER CHECKS PASSED.
+- Same results: README table max difference from auto 1e-8 / 3e-8 (chains,
+  DR's tol), 3e-9 or less elsewhere.
+- Open: analytic `MembraneGoal` Jacobian (would cut the per step cost that
+  makes Newton 1.2 to 3x slower than DR on easy membrane problems, with or
+  without scipy); the host bench data files are not kept in the repo (rerun
+  `bench/host_bench.py`, about 4 min in FreeCAD, 9 min in Blender).

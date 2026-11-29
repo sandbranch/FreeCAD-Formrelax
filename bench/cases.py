@@ -169,6 +169,28 @@ def cst_sheet_flat(n=21, p=1e-3):
     return sys_, 1e-12
 
 
+def flat_bubble(levels=2, squash=0.1):
+    """Free floating gas bubble (default membrane) from an icosphere squashed flat in z:
+    it inflates to a sphere about 1 / squash times its starting volume."""
+    p, f = fr.mesh.icosphere(levels)
+    sys_ = fr.ParticleSystem(p * np.array([1.0, 1.0, squash]))
+    sys_.add(fr.MembraneGoal(f, 1.0), fr.VolumeGoal(f, "gas", volume=4 / 3 * np.pi, pressure=1.0))
+    return sys_, 1e-10
+
+
+def cable_film(n=21, h=0.5, t=5.0):
+    """Flat soap film (default membrane, no volume) on edge cables, only the corners
+    held, two of them lifted: the film pulls the cables in and twists into a saddle."""
+    pts, _ = fr.grid(n, n, size=(2, 2), origin=(-1, -1, 0))
+    faces = fr.mesh.grid_faces(n, n)
+    ij = np.arange(n * n).reshape(n, n)
+    corners = [ij[0, 0], ij[0, -1], ij[-1, 0], ij[-1, -1]]
+    pts[corners, 2] = h * pts[corners, 0] * pts[corners, 1]
+    sys_ = fr.ParticleSystem(pts)
+    sys_.add(fr.MembraneGoal(faces, 1.0), fr.edge_cables(faces, t), fr.AnchorGoal(corners))
+    return sys_, 1e-10
+
+
 CASES = {
     "chain50_1e4": lambda: chain(50, 1e4),
     "chain100_1e5": lambda: chain(100, 1e5),
@@ -189,4 +211,7 @@ CASES = {
     "hencky_flat8": lambda: hencky_flat(8),
     "hencky_flat16": lambda: hencky_flat(16),
     "cst_sheet_flat21": lambda: cst_sheet_flat(21),
+    "cable_film21": lambda: cable_film(21),
+    "flat_bubble162": lambda: flat_bubble(2, 0.1),
+    "flat_bubble642": lambda: flat_bubble(3, 0.05),
 }
