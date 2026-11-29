@@ -165,6 +165,40 @@ def test_catenoid_unstable_branch_is_detected_and_left():
     assert np.abs(r.positions - ref.positions).max() < 1e-7
 
 
+@pytest.mark.parametrize("flip", [1.0, -1.0])
+def test_escape_side_does_not_depend_on_the_eigenvector_sign(monkeypatch, flip):
+    """The unstable eigenvector's sign is arbitrary (it differs between BLAS
+    builds and CPUs; GitHub's runners got the other one). Pushed inwards the
+    unstable catenoid pinches off, which neither converges nor runs away, so
+    the side must come from the geometry: the fold rule picks the side where
+    the instability weakens, whichever sign the eigen solver returns."""
+    H = 0.62
+    g = lambda c: c * np.cosh(H / c) - 1.0  # noqa: E731
+    cs = np.linspace(H / 5, 1.0, 4000)
+    c_u = brentq(g, H / 5, cs[np.argmin(g(cs))], xtol=1e-15)
+    orig = nw.NewtonSolver.stability
+
+    def flipped(self, *a, **k):
+        out = orig(self, *a, **k)
+        return out if out is None else (out[0], flip * out[1])
+
+    monkeypatch.setattr(nw.NewtonSolver, "stability", flipped)
+    r = fr.relax(_catenoid_system(H, 2, c_u), tol=1e-10, tau0=1e12, max_iter=6000, method="auto")
+    print(f"\neigenvector sign {flip:+.0f}: neck {_neck(r):.4f} (stable c {_catenoid_c(1.0, H):.4f}), "
+          f"{r.escapes} escape, {r.iterations} iterations")
+    assert r.converged and r.stable and r.escapes == 1 and r.iterations < 1500
+    assert abs(_neck(r) - _catenoid_c(1.0, H)) < 1.5e-2
+    # The balloon: outwards it blows up (caught as a runaway), inwards is its
+    # stable root; the rule goes inwards first either way.
+    p = 1.05
+    _, L0 = _balloon(p, 1.0)[1:]
+    a_s, a_u = _roots(p, L0)
+    s, e, _ = _balloon(p, 1.02 * a_u / L0)
+    r = fr.relax(s, tol=1e-12, method="auto")
+    assert r.converged and r.stable and r.escapes == 1 and r.iterations < 200
+    assert abs(_edge(r.positions, e) - a_s) < 1e-10
+
+
 def test_catenoid_softens_towards_the_critical_separation():
     eigs = []
     for H in (0.5, 0.62, 0.65):

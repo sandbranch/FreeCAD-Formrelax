@@ -1296,3 +1296,48 @@ CI for b85b8ce passed (all four jobs); nothing CI-only was needed.
   none without scipy) or fewer stability solves would lower the dense limit's
   fixed cost. With scipy, the big cases are sparse LU bound (cube 2562: 3.3 s
   of which Jacobian 0.34 s).
+
+### CI fix: escape side from the fold rule, not the eigenvector sign (2026-11-29)
+
+CI for a0c57a9 failed in both pytest jobs (run 46228093739):
+`test_catenoid_unstable_branch_is_detected_and_left` ended with 1 escape,
+6000 iterations, neck 0.3917 (the unstable catenoid), `converged` True,
+`stable` False. Not reproducible here with CI's exact numpy 2.5.5 / scipy
+1.18.1 (uv venv, Python 3.13), nor with any `OPENBLAS_CORETYPE`.
+
+- Root cause: the escape pushed along `+d`, the unstable eigenvector, whose
+  sign is arbitrary (Arnoldi and BLAS rounding differ by CPU; this Ryzen
+  5900X gets outward, the runners got inward). Forcing `-d` here reproduces
+  CI to the digit (neck 0.3917, eigenvalue 9.106e-04, 6000 iterations,
+  3.2e-01 from DR). Inwards the film pinches off: neck 0.004 after 1000
+  iterations, residual stuck at 0.07 to 0.2 for 20 000 iterations, never
+  converging and never "running away" (the extent does not grow), so `-d`
+  ate the budget, the other side was never tried, and the unstable state
+  was returned. The OCC sphere escapes either way (11 721 vs 15 861
+  iterations), so a stall detector would have been fragile: its successful
+  escape has residual plateaus of about 3500 iterations.
+- Fix: the side comes from the geometry. An unstable equilibrium next to a
+  stable one is a fold pair, `E(s) = E0 - a s^2/2 + b s^3/3` along the push,
+  stable neighbour at `s = a/b`, where the instability weakens. `b` from
+  two extra force evaluations, `b = -(d.R(+d) + d.R(-d) - 2 d.R(0)) / 2`;
+  go to `sign(b)` first, the other side if that runs away or converges back
+  to the unstable state (within half the push, now also counted as a failed
+  try). Catenoid: outward with either eigenvector sign, 671 iterations;
+  balloon: inward (its stable root) either way, 92 iterations; OCC sphere
+  unchanged (11 721).
+- Status after no way out stays `converged` True, `stable` False: the
+  returned state is an equilibrium, just unstable; documented in the
+  `stability` docstring.
+- Test `test_escape_side_does_not_depend_on_the_eigenvector_sign`
+  (parametrised, flips the modes `NewtonSolver.stability` returns): catenoid
+  and balloon reach their stable states with both signs.
+- OCC sphere: its unstable modes are a tangential mesh arrangement, not a
+  fold pair, and the rule picks the side that takes 15 861 iterations here
+  instead of 11 721 (both reach DR's state, 7.5e-8 after placement; the slow
+  test's budget is 20 000). Before, which side it got was the eigen
+  solver's coin toss.
+- Checked: fast suite default, `=newton`, `=dr` 139 passed each; slow set 9
+  passed; FreeCAD and Blender host scripts pass. In the CI numpy 2.5.5 venv
+  two scipy-free dense tests fail on this machine only with its 24 thread
+  pip OpenBLAS (`SVD did not converge`, also without this change); with
+  `OPENBLAS_NUM_THREADS=4` all pass (CI runners have 4 cores).

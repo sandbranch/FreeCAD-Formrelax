@@ -251,10 +251,14 @@ def _relax(
         OCC sphere test shows one). A real part above ``STABILITY_TOL``
         (1e-8, a growth rate per explicit step) is unstable: the state is
         pushed along the unstable modes (largest displacement ``escape_size``
-        times the model's extent; ``+d`` first, ``-d`` if that runs away) and
-        dynamic relaxation, which follows the fictitious motion and so
-        leaves unstable states, carries on to a new equilibrium, which is
-        checked again (at most ``max_escapes`` times). ``"auto"``
+        times the model's extent; first to the side where the instability
+        weakens, judged from the energy's third derivative along the push,
+        the other side if that runs away or comes back) and dynamic
+        relaxation, which follows the fictitious motion and so leaves
+        unstable states, carries on to a new equilibrium, which is checked
+        again (at most ``max_escapes`` times). If no way out is found the
+        unstable equilibrium is returned: ``converged`` True (it is an
+        equilibrium), ``stable`` False. ``"auto"``
         (default): after Newton steps converged. True: also after dynamic
         relaxation. Reported in ``Result.stable``, ``Result.stability_eig``
         and ``Result.escapes``. Costs about one Jacobian plus two
@@ -764,16 +768,38 @@ def _relax(
         span = float(np.ptp(x, axis=0).max()) or 1.0
         d *= escape_size * span / size
         x0, R0, m0, res0 = x.copy(), R, m, residual
+        # Which side first. The sign of an eigenvector is arbitrary (it differs
+        # between BLAS builds and CPUs), so it must not decide: on the catenoid
+        # one side leads to the stable catenoid in 671 iterations, the other
+        # pinches off, which neither converges nor runs away, and ate the whole
+        # budget on GitHub's runners. An unstable equilibrium with a stable one
+        # nearby is a fold pair: along s d the energy is
+        # E(s) = E0 - a s^2 / 2 + b s^3 / 3 + ..., with the stable neighbour at
+        # s = a / b, on the side where the instability weakens. As R = -grad E,
+        # d . R(s d) = a s - b s^2, so b = -(d.R(+d) + d.R(-d) - 2 d.R(0)) / 2.
+        # Two force evaluations; go first towards sign(b).
+        dRs = []
+        for sg in (1.0, -1.0):
+            xt = x0.copy()
+            xt[free] += sg * d[free]
+            if con_goals:
+                correct(xt)
+            dRs.append(float((d * evaluate(xt)[0]).sum()))
+        R, m = R0, m0
+        b = -0.5 * (dRs[0] + dRs[1] - 2.0 * float((d * R0).sum()))
+        first = -1.0 if b < 0.0 else 1.0
         # Either sign can lead away (to a stable state, or to no equilibrium
         # at all, such as a balloon blowing up from its unstable branch). Try
-        # +d with all the iterations left; only if that runs away (the model
-        # grows tenfold, or the residual is no longer finite) try -d. (Giving
-        # +d only half of them failed the OCC sphere: its slow escape needs
-        # about 11 700 dynamic relaxation iterations.)
+        # the predicted side with all the iterations left; only if that runs
+        # away (the model grows tenfold, or the residual is no longer finite)
+        # or comes back to the unstable state, try the other. (Giving the
+        # first side only half of them failed the OCC sphere: its slow escape
+        # needs about 11 700 dynamic relaxation iterations.)
         span_cap = 10.0 * span
+        push = escape_size * span
         # escape="restart": first try dynamic relaxation from the starting shape
         # (once); if that does not converge, push as usual with what is left.
-        tries = ((0.0,) if escape == "restart" and escapes == 1 else ()) + (1.0, -1.0)
+        tries = ((0.0,) if escape == "restart" and escapes == 1 else ()) + (first, -first)
         for sign in tries:
             if sign == 0.0:
                 x = x_start.copy()
@@ -787,6 +813,10 @@ def _relax(
             residual = float(np.sqrt((R * R).sum(axis=1)).max())
             converged = residual < tol
             outcome = dr_phase(diverge_span=span_cap)
+            if converged and np.sqrt(((x - x0) ** 2).sum(axis=1)).max() < 0.5 * push:
+                # Back at the unstable state: no escape, try the other side.
+                converged = False
+                continue
             if converged or stopped:
                 break
             if sign != 0.0 and outcome != "diverged":
