@@ -15,5 +15,5 @@ mkdir -p "$stage/vendor"
 cp -r "$repo/formrelax" "$stage/vendor/"
 find "$stage" -name __pycache__ -type d -prune -exec rm -rf {} +
 mkdir -p "$here/dist"
-"$blender" -b --factory-startup --command extension build --source-dir "$stage" --output-dir "$here/dist"
+systemd-run --user --scope -q -p MemoryMax=2G -p MemorySwapMax=0 "$blender" -b --factory-startup --command extension build --source-dir "$stage" --output-dir "$here/dist"
 ls -l "$here/dist"
