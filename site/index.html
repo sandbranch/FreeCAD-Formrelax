@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Formrelax for FreeCAD</title>
+<meta name="claude:search" content="The website of FormRelax, a free form finding library in pure Python and NumPy with a FreeCAD macro, a FreeCAD task panel and a Blender add-on. It shows the goals that build a model (springs, anchors, loads, membranes, cables, pressure and trapped gas), the two solvers and their benchmark, the stability check, how the hosts use it and how it is tested against closed-form results. Deep slate bands with pale membrane-blue accents and cable-red highlights around the project's own rendered soap films, cushions and chains.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE everyday: a maker's project site, exact about what is measured and what is not
+   IDEA a tensile structure designer's sheet: slate night bands, pale membrane fabric, red edge cables
+   PICTURE two plates in the first screen: a sail on four corners with cabled edges and a soap bubble on a ring
+   COLOUR deep slate ground for bands, white sheets for renders, membrane blue #9cc0e0 support, cable red #e0563f accent
+   TYPE Barlow Condensed for titles, Barlow for text (shared with the Dome and Canopy sites)
+   LAYOUT title and key figures across the top, the two plates beneath; phone: title, plates stacked, figures */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#13171d);--ink:light-dark(#1b1e22,#e6e9ee);--mute:light-dark(#5a616b,#a6adb7);--band:#18222e;--band2:#22303f;--bandink:#eef2f6;--wood:#9cc0e0;--wood2:light-dark(#2b5f8e,#a9cbea);--glass:#e0563f;--rule:light-dark(#dde3ea,#2a323c);--sheet:#ffffff}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16.5px/1.6 Barlow,system-ui,sans-serif;overflow-x:clip}
+img{max-width:100%;display:block}
+a{color:var(--wood2)}
+h1,h2,h3{font-family:"Barlow Condensed",Barlow,sans-serif;font-weight:700;line-height:1.05;letter-spacing:-.01em;text-wrap:balance;margin:0}
+h1{font-size:clamp(40px,6vw,72px)}
+h2{font-size:clamp(32px,4vw,46px);margin-bottom:14px}
+h3{font-size:24px;margin:0 0 6px}
+p{margin:0 0 14px;max-width:68ch}
+.wrap{max-width:1240px;margin:0 auto}
+.band{padding:clamp(32px,5vw,72px) max(5vw,16px)}
+.dark{background:var(--band);color:var(--bandink)}
+.dark a{color:#b5d4f0}
+.dark .mute{color:#b4bcc6}
+.mute{color:var(--mute)}
+nav{position:sticky;top:0;z-index:5;background:var(--band);color:var(--bandink);border-bottom:1px solid #2e3c4c}
+nav .wrap{display:flex;flex-wrap:wrap;align-items:center;gap:4px 18px;padding:10px max(5vw,16px)}
+nav b{font:700 24px "Barlow Condensed",sans-serif;margin-right:auto;color:#fff}
+nav b span{color:var(--wood)}
+nav a{color:#d3dae2;text-decoration:none;font-weight:500;padding:8px 0}
+nav a:hover,nav a:focus-visible{color:#fff;text-decoration:underline}
+.hero .lede{font-size:19px;max-width:60ch;color:#d4dbe3;margin-top:16px}
+.top{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:28px;align-items:end}
+.figs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 22px}
+.figs div{border-top:2px solid var(--wood);padding-top:6px}
+.figs strong{display:block;font:700 34px/1 "Barlow Condensed",sans-serif;color:#fff;white-space:nowrap}
+.figs span{color:#b4bcc6;font-size:14.5px}
+.plates{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin-top:34px}
+.plate{background:var(--sheet);border-radius:6px;overflow:hidden;color:#1b1e22}
+.plate img{width:100%;aspect-ratio:16/10;object-fit:contain;background:#fff}
+.plate p{margin:0;padding:10px 14px 12px;font-size:15px;max-width:none}
+.plate p b{font-family:"Barlow Condensed",sans-serif;font-size:19px;margin-right:6px;color:#b8372a}
+.btns{display:flex;flex-wrap:wrap;gap:12px;margin-top:22px}
+.btn{display:inline-flex;align-items:center;min-height:44px;padding:0 20px;border-radius:4px;background:var(--wood);color:#1b1e22 !important;font-weight:600;text-decoration:none}
+.btn.ghost{background:transparent;color:#eef2f6 !important;border:1.5px solid #66717e}
+.btn:focus-visible{outline:3px solid var(--glass);outline-offset:2px}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:clamp(20px,4vw,48px);align-items:start}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:22px}
+.grid.four{grid-template-columns:repeat(4,minmax(0,1fr))}
+figure{margin:0;background:var(--sheet);border:1px solid var(--rule);border-radius:6px;overflow:hidden}
+.dark figure{border-color:#2e3c4c}
+figure img{width:100%;aspect-ratio:46/37;object-fit:contain;background:#fff}
+figure svg{display:block;width:100%;height:auto;background:#fff}
+figcaption{padding:9px 12px 11px;font-size:14.5px;line-height:1.45;color:#3c4148}
+figcaption b{color:#1b1e22}
+figcaption code,.dark figcaption code{background:#eef2f6;color:#1b1e22}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--rule);vertical-align:top}
+.dark th,.dark td{border-color:#34445a}
+th{font-weight:600;font-size:14px;color:var(--mute)}
+.dark th{color:#b4bcc6}
+td.n{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+ul{padding-left:20px;margin:0 0 14px}
+li{margin-bottom:6px;max-width:70ch}
+code{font-size:.92em;background:light-dark(#eef2f6,#222a34);padding:1px 5px;border-radius:3px;overflow-wrap:anywhere}
+.dark code{background:#2a3949}
+pre{background:#11161d;color:#e6e9ee;padding:14px 16px;border-radius:6px;overflow-x:auto;font-size:14px;line-height:1.5}
+.cols{columns:2 300px;column-gap:40px}
+.cols li{break-inside:avoid}
+.note{border-left:3px solid var(--glass);padding:4px 0 4px 14px;color:var(--mute);font-size:15px}
+.dark .note{color:#b4bcc6}
+footer .wrap{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.6fr);gap:28px}
+.fam{list-style:none;padding:0;columns:2 260px;column-gap:28px;font-size:15px}
+.fam li{break-inside:avoid;margin-bottom:8px}
+@media(max-width:900px){.top,.two,footer .wrap{grid-template-columns:minmax(0,1fr)}.grid.four{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:600px){.plates,.grid,.grid.four{grid-template-columns:minmax(0,1fr)}nav .wrap{gap:0 14px}nav a{font-size:15px}table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--rule)}.stack td{display:flex;justify-content:space-between;gap:12px;border:0;padding:3px 0;text-align:right}.stack td::before{content:attr(data-l);text-align:left;color:var(--mute);flex:none;max-width:45%}.dark .stack tr{border-color:#34445a}}
+</style>
+</head>
+<body>
+<nav><div class="wrap"><b>FormRelax <span>for FreeCAD</span></b><a href="#goals">Goals</a><a href="#membranes">Membranes</a><a href="#solver">Solver</a><a href="#hosts">FreeCAD and Blender</a><a href="#install">Install</a><a href="https://github.com/sandbranch/FreeCAD-Formrelax">GitHub</a></div></nav>
+
+<header class="band dark hero"><div class="wrap">
+  <div class="top">
+    <div>
+      <h1>Let the membrane find its own shape</h1>
+      <p class="lede">Form finding by dynamic relaxation and Newton steps, in pure Python and NumPy. Hold a mesh at its anchors, give it tension, pressure, cables or trapped gas, and FormRelax returns the static equilibrium: hanging chains, cable nets, soap films, tensioned and inflated membranes. A FreeCAD macro and task panel and a Blender add-on use it; the library itself never imports either.</p>
+      <div class="btns"><a class="btn" href="#install">Install it</a><a class="btn ghost" href="https://github.com/sandbranch/FreeCAD-Formrelax">Source on GitHub</a></div>
+    </div>
+    <div class="figs">
+      <div><strong>10</strong><span>goal types, from springs to trapped gas</span></div>
+      <div><strong>0.05 s</strong><span>a stiff 100-link chain, where dynamic relaxation alone takes 20.4 s</span></div>
+      <div><strong>139 + 9</strong><span>fast and slow tests, most against closed-form results</span></div>
+      <div><strong>LGPL-2.1</strong><span>or later, matching FreeCAD</span></div>
+    </div>
+  </div>
+  <div class="plates">
+    <div class="plate"><img src="img/sail.jpg" alt="A soap film sail held at four corners at alternating heights, its free edges pulled into curves by red edge cables"><p><b>1</b>A sail: a film on four corners at alternating heights, cables on the free edges.</p></div>
+    <div class="plate"><img src="img/bubble_on_ring.jpg" alt="A soap film on a circular ring blown up into a hemisphere by a held volume"><p><b>2</b>A bubble on a ring holding a hemisphere's volume: pressure 2.003, where Laplace gives 2.</p></div>
+  </div>
+</div></header>
+
+<section class="band" id="goals"><div class="wrap">
+  <div class="two">
+    <div>
+      <h2>A model is particles and goals</h2>
+      <p>A <code>ParticleSystem</code> holds positions, masses, fixed flags and a list of goals, and round-trips through JSON. Each goal acts on index arrays, so the solver's inner loop has no Python code per spring: it is all vectorised NumPy.</p>
+      <p><code>relax(system)</code> stops when the largest residual force on any free particle is below <code>tol</code>. The answer is a force equilibrium of the goals you gave, not an artefact of how many iterations ran.</p>
+      <p>Exact constraints are part of the solver: hard anchors, particles sliding on a line or a plane, and a held volume are projected exactly after every step, not imitated by stiff springs. A system that nothing holds, such as a floating bubble, is relaxed without rigid drift.</p>
+      <p class="note">FormRelax finds a physically plausible equilibrium shape. It is not certified structural analysis and not a replacement for FEA.</p>
+    </div>
+    <div class="scroll"><table class="stack">
+      <thead><tr><th>Goal</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td data-l="Goal"><code>LengthGoal</code></td><td data-l="Does">Linear springs, optionally tension only; rest length 0 gives force density springs</td></tr>
+        <tr><td data-l="Goal"><code>AnchorGoal</code></td><td data-l="Does">Hard anchors, or zero-length springs of a given strength</td></tr>
+        <tr><td data-l="Goal"><code>SlidingAnchorGoal</code></td><td data-l="Does">Keep particles on a line or a plane: edge tracks, symmetry planes</td></tr>
+        <tr><td data-l="Goal"><code>LoadGoal</code>, <code>GravityGoal</code></td><td data-l="Does">External loads</td></tr>
+        <tr><td data-l="Goal"><code>PressureGoal</code></td><td data-l="Does">Constant pressure on triangles, along each normal</td></tr>
+        <tr><td data-l="Goal"><code>VolumeGoal</code></td><td data-l="Does">Trapped gas by the gas law (isothermal or adiabatic), or a volume held exactly</td></tr>
+        <tr><td data-l="Goal"><code>CableGoal</code></td><td data-l="Does">Constant tension cables; <code>edge_cables</code> puts them on every free edge</td></tr>
+        <tr><td data-l="Goal"><code>MembraneGoal</code></td><td data-l="Does">Uniform surface tension (a soap film, or a fabric's prestress), independent of the mesh</td></tr>
+        <tr><td data-l="Goal"><code>CSTMembraneGoal</code></td><td data-l="Does">Linear elastic plane stress triangles for stretch under load</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+  <div class="grid">
+    <figure><img src="img/hanging_chain.jpg" alt="Red dots of a relaxed 50-link chain lying on the black catenary curve" loading="lazy"><figcaption><b>Hanging chain.</b> 50 stiff links against the catenary: 3.2e-4 apart.</figcaption></figure>
+    <figure><img src="img/hypar.jpg" alt="A blue saddle-shaped soap film spanning a hypar boundary" loading="lazy"><figcaption><b>Hypar boundary.</b> The true minimal surface, up to 4.7e-3 from z = 0.5 x y.</figcaption></figure>
+    <figure><img src="img/cushion.jpg" alt="A square membrane held at its edge and bulged upwards by pressure" loading="lazy"><figcaption><b>Cushion.</b> A square membrane, edge held, under pressure.</figcaption></figure>
+  </div>
+  <p class="mute" style="margin-top:12px">Each picture comes from a short script in <code>examples/</code> that prints its own check; <code>python3 examples/make_gallery.py</code> reruns them all.</p>
+</div></section>
+
+<section class="band dark" id="membranes"><div class="wrap">
+  <div class="two">
+    <div>
+      <h2>Triangles, not spring nets</h2>
+      <p>A net of edge springs is a cable net: its effective membrane tension depends on how the surface is triangulated. Measured on a pressurised square: the spring net came out 47 % short of the Poisson series on a grid and 42 % on an irregular mesh, the triangle membrane 0.7 % and 0.4 %, the mesh's own discretisation error.</p>
+      <p><code>MembraneGoal</code> applies only the normal part of the triangle area gradient, plus a tangent-plane net that keeps vertices spread over the surface (the plain area gradient lets triangles collapse). <code>CSTMembraneGoal</code> uses St. Venant-Kirchhoff triangles with exact large rotations and an optional prestress.</p>
+      <p>Closed films need trapped gas, since a bubble under constant pressure has no stable equilibrium. <code>VolumeGoal("constant")</code> holds the volume as an exact constraint, and the force it removes is the pressure, reported afterwards. A squashed cube of film relaxes to the sphere of the same volume.</p>
+    </div>
+    <figure><img src="img/catenoid.jpg" alt="A soap film catenoid stretched between two horizontal rings, narrowing at its waist" loading="lazy"><figcaption><b>Catenoid between two rings.</b> Neck 0.847, radial error 8.5e-4. Pull the rings past about 0.6627 radii apart and no catenoid exists: the film pinches off and the solver says it did not converge.</figcaption></figure>
+  </div>
+  <div class="two" style="margin-top:40px">
+    <div>
+      <h3>Free edges on cables</h3>
+      <p>A film held only at a few points needs cables along its free edges. With a cable of tension <i>T</i> and surface tension <i>σ</i>, each edge becomes a circular arc of radius <i>T</i>/<i>σ</i> between supports. The tests match that arc to 2.1e-5 of the radius on a 33 by 33 mesh, and the error falls fourfold each time the mesh spacing halves.</p>
+      <p>Elastic, tension only cables, prestressed by a shorter rest length, work too; then the arc radius is the cable's resulting tension over <i>σ</i>. On a square the two arcs at a corner stay apart only while <i>T</i>/<i>σ</i> &gt; √2. Below that they would cross, and the solver does not converge, which is the right answer.</p>
+    </div>
+    <figure>
+      <svg viewBox="0 0 400 300" role="img" aria-label="Diagram: a square film held at four corner anchors; each free edge is a red cable bowed inwards as a circular arc whose radius R equals the cable tension T over the surface tension sigma">
+        <path d="M130 140 A140 140 0 0 0 270 140 A140 140 0 0 0 270 280 A140 140 0 0 0 130 280 A140 140 0 0 0 130 140 Z" fill="#cfe0f0" stroke="none"/>
+        <g stroke="#9cc0e0" stroke-width="1" opacity=".9">
+          <line x1="165" y1="148" x2="165" y2="272"/><line x1="200" y1="159" x2="200" y2="261"/><line x1="235" y1="148" x2="235" y2="272"/>
+          <line x1="138" y1="175" x2="262" y2="175"/><line x1="149" y1="210" x2="251" y2="210"/><line x1="138" y1="245" x2="262" y2="245"/>
+        </g>
+        <path d="M130 140 A140 140 0 0 0 270 140 A140 140 0 0 0 270 280 A140 140 0 0 0 130 280 A140 140 0 0 0 130 140 Z" fill="none" stroke="#e0563f" stroke-width="3.5" stroke-linejoin="round"/>
+        <g stroke="#18222e" stroke-width="1.4" stroke-dasharray="5 4" fill="none">
+          <line x1="200" y1="18.8" x2="130" y2="140"/><line x1="200" y1="18.8" x2="270" y2="140"/><line x1="200" y1="18.8" x2="200" y2="158.8"/>
+        </g>
+        <circle cx="200" cy="18.8" r="3.5" fill="#18222e"/>
+        <g fill="#18222e"><circle cx="130" cy="140" r="7"/><circle cx="270" cy="140" r="7"/><circle cx="270" cy="280" r="7"/><circle cx="130" cy="280" r="7"/></g>
+        <g font-family="Barlow, sans-serif" font-size="14" fill="#18222e">
+          <text x="240" y="72">R = T / σ</text>
+          <text x="208" y="24" font-size="12.5" fill="#5a616b">arc centre</text>
+          <text x="20" y="136">anchor</text>
+          <line x1="66" y1="132" x2="121" y2="138" stroke="#18222e" stroke-width="1"/>
+          <text x="282" y="214" fill="#b8372a" font-weight="600">edge cable,</text>
+          <text x="282" y="231" fill="#b8372a" font-weight="600">tension T</text>
+          <rect x="150" y="200" width="100" height="22" fill="#cfe0f0"/><text x="200" y="216" font-size="13" text-anchor="middle">film, tension σ</text>
+          <text x="20" y="24" font-size="12.5" fill="#5a616b">corners held, edges free</text>
+        </g>
+      </svg>
+      <figcaption><b>How a cabled edge settles.</b> The film pulls each cable inwards until it is an arc of radius <i>T</i>/<i>σ</i> through its two anchors.</figcaption>
+    </figure>
+  </div>
+</div></section>
+
+<section class="band" id="solver"><div class="wrap">
+  <div class="two">
+    <div>
+      <h2>Two solvers, one stopping test</h2>
+      <p><b>Dynamic relaxation</b> with kinetic damping (Barnes 1999) follows a fictitious motion, so it only stops at stable equilibria. <b>Newton steps</b> by pseudo-transient continuation take a few steps instead of hundreds or thousands of iterations, and far fewer on stiff problems. Every goal has an analytic Jacobian; the membrane, CST and pressure ones agree with complex-step derivatives to 6e-16 relative.</p>
+      <p><code>method="auto"</code>, the default, takes Newton steps when scipy is installed. Without scipy it times a few dense solves with the host's own NumPy and takes Newton steps while one solve of the problem's size fits in 25 ms: near 2000 unknowns in FreeCAD 1.1.4's flatpak and near 750 in Blender 5.2's snap, whose NumPy is much slower at this.</p>
+      <h3 style="margin-top:22px">Stability check</h3>
+      <p>Where several equilibria exist, Newton converges to whichever is near, stable or not. So after Newton converges, <code>relax</code> computes eigenvalues of the force Jacobian twice (nearest zero, and shifted to the right), and if one has a positive real part it pushes the state along the unstable modes and lets dynamic relaxation carry on to a stable equilibrium. The side to push towards comes from the fold's geometry, not the eigenvector's arbitrary sign.</p>
+      <p>Checked on a spring balloon past its unstable branch, a catenoid started on its thin-necked unstable branch and a gas bubble on FreeCAD's uneven sphere mesh: all three end where dynamic relaxation ends.</p>
+    </div>
+    <div>
+      <div class="scroll"><table class="stack">
+        <thead><tr><th>Case</th><th style="text-align:right">Nodes</th><th style="text-align:right">Dynamic relaxation</th><th style="text-align:right">Auto</th><th style="text-align:right">Auto, no scipy</th></tr></thead>
+        <tbody>
+          <tr><td data-l="Case">Chain, 100 stiff links</td><td class="n" data-l="Nodes">101</td><td class="n" data-l="Dyn. relaxation">231978, 20.41 s</td><td class="n" data-l="Auto">26, 0.05 s</td><td class="n" data-l="No scipy">26, 0.06 s</td></tr>
+          <tr><td data-l="Case">Stiff cable net 21x21</td><td class="n" data-l="Nodes">441</td><td class="n" data-l="Dyn. relaxation">997, 0.17 s</td><td class="n" data-l="Auto">3, 0.05 s</td><td class="n" data-l="No scipy">3, 0.29 s</td></tr>
+          <tr><td data-l="Case">CST cushion 21x21</td><td class="n" data-l="Nodes">441</td><td class="n" data-l="Dyn. relaxation">3043, 3.53 s</td><td class="n" data-l="Auto">8, 0.10 s</td><td class="n" data-l="No scipy">8, 0.37 s</td></tr>
+          <tr><td data-l="Case">Flat CST disc (Hencky)</td><td class="n" data-l="Nodes">817</td><td class="n" data-l="Dyn. relaxation">13600, 23.64 s</td><td class="n" data-l="Auto">11, 0.54 s</td><td class="n" data-l="No scipy">13600, 25.26 s</td></tr>
+          <tr><td data-l="Case">Cube to sphere bubble</td><td class="n" data-l="Nodes">642</td><td class="n" data-l="Dyn. relaxation">266, 0.66 s</td><td class="n" data-l="Auto">5, 0.30 s</td><td class="n" data-l="No scipy">266, 0.97 s</td></tr>
+          <tr><td data-l="Case">Scherk minimal surface 65x65</td><td class="n" data-l="Nodes">4225</td><td class="n" data-l="Dyn. relaxation">931, 3.09 s</td><td class="n" data-l="Auto">6, 2.29 s</td><td class="n" data-l="No scipy">931, 2.92 s</td></tr>
+        </tbody>
+      </table></div>
+      <p class="mute" style="margin-top:12px">Iterations (Newton steps for auto) and wall time including the stability check, from the README's table of 21 cases, measured 2026-11-29 on a shared 24-thread machine. Both methods return the same equilibrium to the tolerance: the largest difference from auto in any case is 3e-8. <code>python3 bench/table.py --readme</code> regenerates it.</p>
+    </div>
+  </div>
+</div></section>
+
+<section class="band dark" id="hosts"><div class="wrap">
+  <div class="two">
+    <div>
+      <h2>In FreeCAD and in Blender</h2>
+      <p><code>hosts/freecad/formrelax_freecad.py</code> reads a <code>Mesh::Feature</code>, or a Part face meshed with MeshPart, anchors the boundary (or chosen vertices, or the vertices nearest given points, moved to those points), relaxes and writes a new <code>Mesh::Feature</code>. It puts the repository on <code>sys.path</code> itself and runs on FreeCAD 1.1.4's bundled NumPy 2.4.4, so nothing is installed into FreeCAD.</p>
+      <p>The surface model is chosen for you: a membrane when the whole boundary is held, the free edges have cables or a closed mesh has a volume, and a force density net otherwise, since a soap film with an uncabled free edge has no equilibrium. Closed meshes wound inwards are flipped.</p>
+      <p>The <b>task panel</b> has the model, tension and pressure (spin boxes with sliders), the springs' rest factor, edge cable tension, volume, a Relax button with a live iteration count, and a Live mode that relaxes again whenever a value changes, with the preview mesh updating as it iterates. OK keeps the result, Cancel removes it.</p>
+      <p>Every host ends its report with <code>stable (rightmost eigenvalue ...)</code>, <code>UNSTABLE (eigenvalue ...)</code> or <code>stability not checked</code>, and warns when the solver had to leave an unstable state, when the final state is unstable or when it did not converge.</p>
+      <p>The Blender add-on (Blender 4.2 or newer, tested with 5.2.5) adds Object &gt; FormRelax: Relax Mesh, with anchors from a vertex group and the result as a new object or a shape key.</p>
+    </div>
+    <figure>
+      <svg viewBox="0 0 480 330" role="img" aria-label="Diagram of the FreeCAD adapter: a selected mesh or Part face becomes arrays, the arrays get goals, relax runs Newton steps or dynamic relaxation, a stability check follows, and a new Mesh feature and a report line come out">
+        <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#18222e"/></marker></defs>
+        <g font-family="Barlow, sans-serif" fill="#18222e" text-anchor="middle">
+          <rect x="16" y="24" width="132" height="78" rx="6" fill="#eef3f8" stroke="#18222e" stroke-width="1.4"/>
+          <text x="82" y="52" font-weight="600" font-size="15">Selection</text>
+          <text x="82" y="72" font-size="12.5">Mesh::Feature or</text>
+          <text x="82" y="88" font-size="12.5">Part face, points</text>
+          <rect x="174" y="24" width="132" height="78" rx="6" fill="#eef3f8" stroke="#18222e" stroke-width="1.4"/>
+          <text x="240" y="52" font-weight="600" font-size="15">Arrays</text>
+          <text x="240" y="72" font-size="12.5">points, triangles,</text>
+          <text x="240" y="88" font-size="12.5">anchors, welded</text>
+          <rect x="332" y="24" width="132" height="78" rx="6" fill="#eef3f8" stroke="#18222e" stroke-width="1.4"/>
+          <text x="398" y="52" font-weight="600" font-size="15">Goals</text>
+          <text x="398" y="72" font-size="12.5">membrane, pressure,</text>
+          <text x="398" y="88" font-size="12.5">cables, volume</text>
+          <rect x="332" y="150" width="132" height="78" rx="6" fill="#9cc0e0" stroke="#18222e" stroke-width="1.4"/>
+          <text x="398" y="178" font-weight="600" font-size="15">relax()</text>
+          <text x="398" y="198" font-size="12.5">Newton steps or</text>
+          <text x="398" y="214" font-size="12.5">dynamic relaxation</text>
+          <rect x="174" y="150" width="132" height="78" rx="6" fill="#fff" stroke="#e0563f" stroke-width="2.2"/>
+          <text x="240" y="178" font-weight="600" font-size="15">Stability check</text>
+          <text x="240" y="198" font-size="12.5">unstable: push and</text>
+          <text x="240" y="214" font-size="12.5">relax on to stable</text>
+          <rect x="16" y="150" width="132" height="78" rx="6" fill="#eef3f8" stroke="#18222e" stroke-width="1.4"/>
+          <text x="82" y="178" font-weight="600" font-size="15">New mesh</text>
+          <text x="82" y="198" font-size="12.5">Mesh::Feature,</text>
+          <text x="82" y="214" font-size="12.5">report and warnings</text>
+          <text x="240" y="272" font-size="12.5" fill="#5a616b">Task panel, Live on: a value changes, 300 ms later</text>
+          <text x="240" y="290" font-size="12.5" fill="#5a616b">it relaxes again from the last result</text>
+        </g>
+        <g stroke="#18222e" stroke-width="1.6" fill="none" marker-end="url(#ah)">
+          <line x1="148" y1="63" x2="172" y2="63"/><line x1="306" y1="63" x2="330" y2="63"/>
+          <line x1="398" y1="102" x2="398" y2="148"/>
+          <line x1="332" y1="189" x2="308" y2="189"/><line x1="174" y1="189" x2="150" y2="189"/>
+        </g>
+        <path d="M82 228 V250 H398 V230" stroke="#e0563f" stroke-width="1.6" stroke-dasharray="5 4" fill="none" marker-end="url(#ah)"/>
+      </svg>
+      <figcaption><b>What the FreeCAD adapter does.</b> The same <code>formrelax.model</code> builds the system in FreeCAD and in Blender, so both hosts relax the same problem the same way.</figcaption>
+    </figure>
+  </div>
+</div></section>
+
+<section class="band" id="accuracy"><div class="wrap">
+  <h2>Measured against closed forms</h2>
+  <p>The tests compare results with ones known exactly, and refinement studies check that the error shrinks as it should (about four times per halving of the mesh spacing).</p>
+  <div class="scroll"><table class="stack">
+    <thead><tr><th>Case</th><th>Compared with</th><th>Result</th></tr></thead>
+    <tbody>
+      <tr><td data-l="Case">Hanging chain, 50 links</td><td data-l="Against">the catenary</td><td data-l="Result">3.2e-4 apart</td></tr>
+      <tr><td data-l="Case">Pressurised square membrane</td><td data-l="Against">small deflection theory, 0.0737 p a² / T</td><td data-l="Result">centre 7.353e-4 against 7.367e-4</td></tr>
+      <tr><td data-l="Case">Soap film between two rings</td><td data-l="Against">r = c cosh(z / c), c = 0.8483</td><td data-l="Result">neck 0.8464 on a 32 by 17 mesh</td></tr>
+      <tr><td data-l="Case">Cube of film, volume held</td><td data-l="Against">the sphere of the same volume, p = 2σ / R</td><td data-l="Result">radius 1.0029, pressure 1.0010 of exact (642 vertices)</td></tr>
+      <tr><td data-l="Case">Film on four corners, cabled edges</td><td data-l="Against">arcs of radius T / σ</td><td data-l="Result">2.1e-5 of the radius at 33 per side</td></tr>
+      <tr><td data-l="Case">CST strip stretched to 1.2</td><td data-l="Against">the St. Venant-Kirchhoff closed form</td><td data-l="Result">4e-11</td></tr>
+      <tr><td data-l="Case">Inflated clamped CST disc</td><td data-l="Against">Hencky (1915), coefficient 0.6534 for ν = 0.3</td><td data-l="Result">7.8e-3 on the coarse disc</td></tr>
+      <tr><td data-l="Case">Spring balloon near its limit pressure</td><td data-l="Against">the exact breathing mode eigenvalue</td><td data-l="Result">to 1e-6</td></tr>
+      <tr><td data-l="Case">FreeCAD round trip of a saddle</td><td data-l="Against">FormRelax run directly on the same arrays</td><td data-l="Result">3e-8 (FreeCAD stores mesh points as 32-bit floats)</td></tr>
+    </tbody>
+  </table></div>
+</div></section>
+
+<section class="band dark" id="install"><div class="wrap two">
+  <div>
+    <h2>Install and use</h2>
+    <p>Clone the repository. The FreeCAD macros and the Blender add-on find the <code>formrelax</code> package in the checkout, so nothing needs installing into either program. For scripts in your own Python, install it with pip: it needs NumPy only, and scipy (the <code>fast</code> extra) adds sparse Newton steps for large problems.</p>
+    <pre>git clone https://github.com/sandbranch/FreeCAD-Formrelax.git
+cd FreeCAD-Formrelax
+pip install -e .            # numpy only
+pip install -e .[fast]      # adds scipy
+pip install -e .[test]      # pytest and scipy
+python -m pytest -s         # about 35 s</pre>
+    <p>In FreeCAD, select a mesh or a Part object (plus Draft points to pull the nearest vertices to, if you like) and run one of the macros in <code>hosts/freecad/</code>. If FreeCAD cannot tell where the macro file lives, set <code>FORMRELAX_DIR</code> at its top to that folder. Tested on FreeCAD 1.1.4.</p>
+  </div>
+  <div>
+    <h3>Commands</h3>
+    <ul>
+      <li><b>FormRelaxPanel.FCMacro</b>: the task panel with live preview.</li>
+      <li><b>FormRelax.FCMacro</b>: a one-shot relax, settings at the top of the macro.</li>
+      <li><b><code>formrelax_freecad.relax_object(obj, ...)</code></b>: the same from the Python console, with anchors, anchor points, pressure, cables and volume.</li>
+      <li><b>Object &gt; FormRelax: Relax Mesh</b> in Blender, settings in the redo panel (F9). <code>hosts/blender/build_extension.sh</code> builds an extension zip with <code>formrelax</code> inside.</li>
+      <li><b><code>relax(system, method="auto")</code></b>: the library call, with <code>"dr"</code> or <code>"newton"</code> to force one solver.</li>
+      <li><b><code>python3 bench/run.py</code></b>: time the benchmark problems.</li>
+    </ul>
+  </div>
+</div></section>
+
+<section class="band"><div class="wrap two">
+  <div>
+    <h2>Checked, not assumed</h2>
+    <ul>
+      <li>139 fast tests and 9 slow refinement studies, also run with each solver forced (<code>FORMRELAX_TEST_METHOD=dr</code> or <code>newton</code>).</li>
+      <li>Every goal that claims to be an energy gradient is checked against finite differences of its energy.</li>
+      <li>Headless and GUI checks run inside FreeCAD 1.1.4 (the macro, and the task panel under Xvfb) and Blender 5.2.5, through the real operator.</li>
+      <li>CI runs the tests on Python 3.10 and 3.13, a NumPy-only install without scipy, and the FreeCAD checks on the official 1.1.4 AppImage.</li>
+    </ul>
+  </div>
+  <div>
+    <h2>Not done yet</h2>
+    <ul>
+      <li>Status: early. A macro and task panel for now; no workbench with a toolbar and no Addon Manager listing yet.</li>
+      <li>No flattening into cutting patterns: that is a separate, later step, outside this library.</li>
+      <li>The CST membrane has no wrinkling model, so compressed regions are not physical.</li>
+      <li>The FreeCAD adapter puts cables on every free edge; choosing them per edge needs code.</li>
+      <li>Leaving an unstable state can take a full dynamic relaxation run (27 s on the uneven sphere mesh).</li>
+      <li>Not published on PyPI or the Blender extensions site.</li>
+    </ul>
+    <p class="note">For finding shapes. A built membrane or cable structure needs an engineer.</p>
+  </div>
+</div></section>
+
+<footer class="band dark"><div class="wrap">
+  <div>
+    <h3>FormRelax for FreeCAD</h3>
+    <p class="mute">LGPL-2.1-or-later. Source, issues and documentation on <a href="https://github.com/sandbranch/FreeCAD-Formrelax">GitHub</a>.</p>
+  </div>
+  <div>
+    <h3>The family of workbenches</h3>
+    <ul class="fam mute"><li><a href="https://sandbranch.github.io/FreeCAD-Dome/"><b>Dome</b></a>: geodesic dome frameworks and timber dome houses.</li><li><a href="https://sandbranch.github.io/FreeCAD-Canopy/"><b>Canopy</b></a>: treehouse platforms and tree houses among measured trees.</li><li><a href="https://sandbranch.github.io/FreeCAD-Mortise/"><b>Mortise</b></a>: timber frames joined with mortise and tenon, joints that follow.</li><li><a href="https://sandbranch.github.io/FreeCAD-Knut/"><b>Knut</b></a>: stacked log walls with corner notches and grooves cut for you.</li><li><a href="https://sandbranch.github.io/FreeCAD-Freehand/"><b>Freehand</b></a>: shape a solid directly: Push/Pull on any face.</li><li><b>Formrelax</b>: this site, form finding by dynamic relaxation: chains, cable nets, membranes.</li><li><a href="https://sandbranch.github.io/FreeCAD-Paperfold/"><b>Paperfold</b></a>: FEFCO and ECMA packaging dielines, parametric.</li><li><a href="https://sandbranch.github.io/FreeCAD-Snapcheck/"><b>Snapcheck</b></a>: snap-fit joints checked against plastic strain limits.</li></ul>
+  </div>
+</div></footer>
+</body>
+</html>
